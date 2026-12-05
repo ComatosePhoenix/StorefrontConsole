@@ -31,17 +31,6 @@ a listing between storefronts.
 | Handle images | Reuse eBay-hosted URLs, or re-upload via the Commerce Media API |
 | Audit transfers and revisions | Request/response XML saved in `transfers` and `revisions` |
 
-### Why Trading API instead of Inventory API?
-
-- Existing listings are often legacy listings; `GetItem`/`GetSellerList` sees all of them.
-- `AddFixedPriceItem` works without business policies and without a catalog product.
-- Sandbox `publishOffer` has been returning `25002 System error` for many developers
-  through 2026, which makes the Inventory API a poor first path.
-- `UploadSiteHostedPictures` was decommissioned on 2026-09-30, so image re-hosting uses
-  the Commerce Media API instead.
-
-The Inventory API adapter can be added later behind the same transfer service.
-
 ---
 
 ## Requirements
