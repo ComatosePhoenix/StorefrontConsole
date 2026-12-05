@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Account, ListingDetail, ListingSummary } from "../../shared/types.ts";
 import { api } from "../api.ts";
 import { Badge, EmptyState, formatMoney } from "../components/ui.tsx";
+import DraftComposer from "./DraftComposer.tsx";
 import ListingDetailDrawer from "./ListingDetailDrawer.tsx";
 
 interface Props {
@@ -13,11 +14,13 @@ interface Props {
 export default function ListingsPage({ accounts, onAccountsChanged, notify }: Props) {
   const [listings, setListings] = useState<ListingSummary[]>([]);
   const [accountFilter, setAccountFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [selected, setSelected] = useState<ListingDetail | null>(null);
   const [opening, setOpening] = useState(false);
+  const [composing, setComposing] = useState(false);
 
   const accountNames = useMemo(() => {
     const map = new Map<string, string>();
@@ -30,13 +33,19 @@ export default function ListingsPage({ accounts, onAccountsChanged, notify }: Pr
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      setListings(await api.listings(accountFilter || undefined, query || undefined));
+      setListings(
+        await api.listings(
+          accountFilter || undefined,
+          query || undefined,
+          statusFilter || undefined,
+        ),
+      );
     } catch (err) {
       notify({ kind: "error", text: (err as Error).message });
     } finally {
       setLoading(false);
     }
-  }, [accountFilter, query, notify]);
+  }, [accountFilter, statusFilter, query, notify]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -104,6 +113,19 @@ export default function ListingsPage({ accounts, onAccountsChanged, notify }: Pr
           </select>
         </label>
 
+        <label className="field inline">
+          <span>Status</span>
+          <select
+            value={statusFilter}
+            onChange={(event) => setStatusFilter(event.target.value)}
+          >
+            <option value="">All statuses</option>
+            <option value="active">Active</option>
+            <option value="draft">Drafts</option>
+            <option value="ended">Ended</option>
+          </select>
+        </label>
+
         <label className="field inline grow">
           <span>Search</span>
           <input
@@ -114,6 +136,14 @@ export default function ListingsPage({ accounts, onAccountsChanged, notify }: Pr
           />
         </label>
 
+        <button
+          type="button"
+          className="btn"
+          onClick={() => setComposing(true)}
+          disabled={accounts.length === 0}
+        >
+          New draft
+        </button>
         <button type="button" className="btn primary" onClick={sync} disabled={syncing || accounts.length === 0}>
           {syncing ? "Syncing…" : accountFilter ? "Sync account" : "Sync all accounts"}
         </button>
@@ -127,8 +157,25 @@ export default function ListingsPage({ accounts, onAccountsChanged, notify }: Pr
           Go to Accounts and connect an eBay seller, then download its listings.
         </EmptyState>
       ) : listings.length === 0 && !loading ? (
-        <EmptyState title="No listings stored">
-          Press <strong>Sync</strong> to download active listings into the local database.
+        <EmptyState
+          title={
+            statusFilter === "draft"
+              ? "No drafts yet"
+              : statusFilter
+                ? "No listings match"
+                : "No listings stored"
+          }
+        >
+          {statusFilter === "draft" ? (
+            <>
+              Press <strong>New draft</strong> to create a local listing, or open an existing
+              listing and choose <strong>Duplicate as draft</strong>.
+            </>
+          ) : (
+            <>
+              Press <strong>Sync</strong> to download active listings into the local database.
+            </>
+          )}
         </EmptyState>
       ) : (
         <div className="table-wrap">
@@ -188,9 +235,22 @@ export default function ListingsPage({ accounts, onAccountsChanged, notify }: Pr
           detail={selected}
           accounts={accounts}
           onClose={() => setSelected(null)}
+          onDraftCreated={(draft) => setSelected(draft)}
           onChanged={async () => {
             await load();
             await onAccountsChanged();
+          }}
+          notify={notify}
+        />
+      ) : null}
+
+      {composing ? (
+        <DraftComposer
+          accounts={accounts}
+          onClose={() => setComposing(false)}
+          onCreated={(draft) => {
+            void load();
+            setSelected(draft);
           }}
           notify={notify}
         />

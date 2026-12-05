@@ -10,12 +10,20 @@ import type {
 } from "../../shared/types.ts";
 import { api } from "../api.ts";
 import { Badge, formatDate, formatMoney } from "../components/ui.tsx";
+import {
+  formatPicturesText,
+  formatSpecificsText,
+  parsePicturesText,
+  parseSpecificsText,
+  readShipping,
+} from "../draft.ts";
 
 interface Props {
   detail: ListingDetail;
   accounts: Account[];
   onClose: () => void;
   onChanged: () => Promise<void>;
+  onDraftCreated?: (listing: ListingDetail) => void;
   notify: (banner: { kind: "info" | "success" | "error" | "warn"; text: string }) => void;
 }
 
@@ -24,6 +32,7 @@ export default function ListingDetailDrawer({
   accounts,
   onClose,
   onChanged,
+  onDraftCreated,
   notify,
 }: Props) {
   const sourceAccount = accounts.find((account) => account.id === detail.accountId);
@@ -46,12 +55,30 @@ export default function ListingDetailDrawer({
   const [dispatch, setDispatch] = useState(
     detail.dispatchTimeMax !== null ? String(detail.dispatchTimeMax) : "",
   );
+  const [duration, setDuration] = useState(detail.listingDuration ?? "GTC");
+  const [conditionId, setConditionId] = useState(detail.conditionId ?? "");
+  const [conditionDescription, setConditionDescription] = useState(
+    detail.conditionDescription ?? "",
+  );
+  const [country, setCountry] = useState(detail.country ?? "");
+  const [location, setLocation] = useState(detail.location ?? "");
+  const [postalCode, setPostalCode] = useState(detail.postalCode ?? "");
+  const [picturesText, setPicturesText] = useState(formatPicturesText(detail.pictures));
+  const [specificsText, setSpecificsText] = useState(formatSpecificsText(detail.itemSpecifics));
+  const shippingDefaults = readShipping(detail.shipping, detail.returnPolicy);
+  const [shippingService, setShippingService] = useState(shippingDefaults.service);
+  const [shippingCost, setShippingCost] = useState(shippingDefaults.cost);
+  const [returnsAccepted, setReturnsAccepted] = useState(shippingDefaults.returnsAccepted);
+  const [returnsWithin, setReturnsWithin] = useState(shippingDefaults.returnsWithin);
+  const [returnPaidBy, setReturnPaidBy] = useState(shippingDefaults.returnPaidBy);
   const [targetId, setTargetId] = useState(targets[0]?.id ?? "");
   const [imageMode, setImageMode] = useState<ImageMode>("reuse");
   const [endSource, setEndSource] = useState(true);
-  const [busy, setBusy] = useState<"verify" | "create" | "revise" | null>(null);
+  const [busy, setBusy] = useState<
+    "verify" | "create" | "revise" | "draft" | null
+  >(null);
   const [lifecycleBusy, setLifecycleBusy] = useState<
-    "activate" | "deactivate" | "delete" | null
+    "activate" | "deactivate" | "delete" | "publish" | "duplicate" | null
   >(null);
   const [result, setResult] = useState<TransferResult | null>(null);
   const [reviseResult, setReviseResult] = useState<ReviseResult | null>(null);
@@ -62,6 +89,7 @@ export default function ListingDetailDrawer({
 
   const target = accounts.find((account) => account.id === targetId);
   const working = busy !== null || lifecycleBusy !== null;
+  const isDraft = current.status === "draft";
 
   function body(): TransferRequest {
     const priceNumber = Number(price);
@@ -90,6 +118,127 @@ export default function ListingDetailDrawer({
             : undefined,
       },
     };
+  }
+
+  function draftFields() {
+    const priceNumber = Number(price);
+    const quantityNumber = Number(quantity);
+    const dispatchNumber = dispatch.trim() ? Number(dispatch) : null;
+    const shippingCostNumber = Number(shippingCost);
+    const shippingChanged =
+      shippingService !== shippingDefaults.service ||
+      shippingCost !== shippingDefaults.cost ||
+      returnsAccepted !== shippingDefaults.returnsAccepted ||
+      returnsWithin !== shippingDefaults.returnsWithin ||
+      returnPaidBy !== shippingDefaults.returnPaidBy;
+
+    return {
+      title: title.trim(),
+      description,
+      price:
+        price.trim() && Number.isFinite(priceNumber) && priceNumber > 0
+          ? priceNumber
+          : null,
+      quantity:
+        Number.isFinite(quantityNumber) && quantityNumber >= 1
+          ? Math.trunc(quantityNumber)
+          : 1,
+      categoryId: categoryId.trim() || null,
+      sku: sku.trim() || null,
+      conditionId: conditionId.trim() || null,
+      conditionDescription: conditionDescription.trim() || null,
+      listingDuration: duration.trim() || null,
+      dispatchTimeMax:
+        dispatchNumber !== null && Number.isFinite(dispatchNumber)
+          ? Math.trunc(dispatchNumber)
+          : null,
+      country: country.trim() || null,
+      location: location.trim() || null,
+      postalCode: postalCode.trim() || null,
+      pictures: parsePicturesText(picturesText),
+      itemSpecifics: parseSpecificsText(specificsText),
+      ...(shippingChanged
+        ? {
+            shippingService: shippingService.trim() || null,
+            shippingCost:
+              Number.isFinite(shippingCostNumber) && shippingCostNumber >= 0
+                ? shippingCostNumber
+                : 0,
+            returnsAccepted,
+            returnsWithin: returnsAccepted ? returnsWithin : null,
+            returnShippingPaidBy: returnsAccepted ? returnPaidBy : null,
+          }
+        : {}),
+    };
+  }
+
+  async function saveDraft() {
+    setBusy("draft");
+    setListingResult(null);
+    try {
+      const updated = await api.updateDraft(current.id, draftFields());
+      setCurrent(updated);
+      notify({ kind: "success", text: "Draft saved locally." });
+      await onChanged();
+    } catch (err) {
+      notify({ kind: "error", text: (err as Error).message });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function publish() {
+    const label = sourceAccount?.username ?? "this account";
+    if (
+      !window.confirm(
+        `Publish this draft to eBay on ${label}? It will become a live fixed-price listing.`,
+      )
+    ) {
+      return;
+    }
+
+    setLifecycleBusy("publish");
+    setListingResult(null);
+    try {
+      // Save edits first so a failed publish leaves the work in the draft.
+      const saved = await api.updateDraft(current.id, draftFields());
+      setCurrent(saved);
+
+      const response = await api.publishDraft(current.id);
+      setListingResult(response);
+      setCurrent(response.listing);
+
+      if (response.success) {
+        notify({
+          kind: "success",
+          text: `Published as item ${response.listing.ebayItemId ?? "?"}.`,
+        });
+        await onChanged();
+      } else {
+        notify({
+          kind: "error",
+          text: response.errors[0]?.message ?? "eBay rejected the draft.",
+        });
+      }
+    } catch (err) {
+      notify({ kind: "error", text: (err as Error).message });
+    } finally {
+      setLifecycleBusy(null);
+    }
+  }
+
+  async function duplicate() {
+    setLifecycleBusy("duplicate");
+    try {
+      const draft = await api.duplicateAsDraft(current.id);
+      notify({ kind: "success", text: "Draft copy created." });
+      await onChanged();
+      onDraftCreated?.(draft);
+    } catch (err) {
+      notify({ kind: "error", text: (err as Error).message });
+    } finally {
+      setLifecycleBusy(null);
+    }
   }
 
   async function saveToEbay() {
@@ -257,7 +406,9 @@ export default function ListingDetailDrawer({
     const isActive = current.status === "active";
     const prompt = isActive
       ? `End item ${current.ebayItemId ?? "?"} on eBay and remove it from Storefront Console? eBay keeps its own ended-listing history.`
-      : "Remove this ended listing from Storefront Console? This does not change anything on eBay.";
+      : isDraft
+        ? "Remove this draft from Storefront Console? Nothing changes on eBay."
+        : "Remove this ended listing from Storefront Console? This does not change anything on eBay.";
     if (!window.confirm(prompt)) return;
 
     setLifecycleBusy("delete");
@@ -295,12 +446,26 @@ export default function ListingDetailDrawer({
 
         <div className="drawer-body">
           <div className="chips">
-            <Badge tone={current.status === "active" ? "good" : "neutral"}>{current.status}</Badge>
+            <Badge
+              tone={
+                current.status === "active"
+                  ? "good"
+                  : current.status === "draft"
+                    ? "warn"
+                    : "neutral"
+              }
+            >
+              {current.status}
+            </Badge>
             <Badge tone="info">{formatMoney(current.price, current.currency)}</Badge>
             <Badge tone="neutral">qty {current.quantity}</Badge>
             <Badge tone="neutral">sold {current.quantitySold}</Badge>
             {current.conditionId ? <Badge tone="neutral">cond {current.conditionId}</Badge> : null}
-            <Badge tone="neutral">synced {formatDate(current.lastSyncedAt)}</Badge>
+            <Badge tone="neutral">
+              {current.lastSyncedAt
+                ? `synced ${formatDate(current.lastSyncedAt)}`
+                : "local draft"}
+            </Badge>
           </div>
 
           {current.pictures.length > 0 ? (
@@ -316,9 +481,9 @@ export default function ListingDetailDrawer({
           <section className="section">
             <h3>Listing controls</h3>
             <p className="muted small">
-              Deactivate ends the live listing on eBay but keeps the record here as ended.
-              Activate relists it and gives it a new eBay item id. Delete removes it from
-              Storefront Console, ending it on eBay first when it is still live.
+              {isDraft
+                ? "This draft is local only. Publish it to create the live listing; deleting it changes nothing on eBay."
+                : "Deactivate ends the live listing on eBay but keeps the record here as ended. Activate relists it and gives it a new eBay item id. Delete removes it from Storefront Console, ending it on eBay first when it is still live."}
             </p>
             <div className="actions">
               {current.status === "active" ? (
@@ -340,8 +505,25 @@ export default function ListingDetailDrawer({
                   {lifecycleBusy === "activate" ? "Relisting…" : "Activate (relist)"}
                 </button>
               ) : (
-                <span className="muted small">Draft listings are not live on eBay yet.</span>
+                <button
+                  type="button"
+                  className="btn primary"
+                  onClick={() => void publish()}
+                  disabled={working}
+                >
+                  {lifecycleBusy === "publish" ? "Publishing…" : "Publish to eBay"}
+                </button>
               )}
+              {!isDraft ? (
+                <button
+                  type="button"
+                  className="btn ghost"
+                  onClick={() => void duplicate()}
+                  disabled={working}
+                >
+                  {lifecycleBusy === "duplicate" ? "Duplicating…" : "Duplicate as draft"}
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="btn danger"
@@ -360,13 +542,13 @@ export default function ListingDetailDrawer({
           {listingResult ? <ListingActionResultView result={listingResult} /> : null}
 
           <section className="section">
-            <h3>Edit before transfer</h3>
+            <h3>{isDraft ? "Draft details" : "Edit before transfer"}</h3>
             <div className="form-grid">
               <label className="field span-2">
                 <span>Title <em>{title.length}/80</em></span>
                 <input
                   value={title}
-                  maxLength={100}
+                  maxLength={isDraft ? 80 : 100}
                   onChange={(event) => setTitle(event.target.value)}
                 />
               </label>
@@ -411,6 +593,138 @@ export default function ListingDetailDrawer({
                 />
               </label>
 
+              {isDraft ? (
+                <>
+                  <label className="field">
+                    <span>Condition id</span>
+                    <input
+                      value={conditionId}
+                      placeholder="e.g. 1000"
+                      onChange={(event) => setConditionId(event.target.value)}
+                    />
+                  </label>
+
+                  <label className="field">
+                    <span>Listing duration</span>
+                    <input
+                      value={duration}
+                      placeholder="GTC"
+                      onChange={(event) => setDuration(event.target.value)}
+                    />
+                  </label>
+
+                  <label className="field">
+                    <span>Country</span>
+                    <input
+                      value={country}
+                      maxLength={10}
+                      onChange={(event) => setCountry(event.target.value)}
+                    />
+                  </label>
+
+                  <label className="field">
+                    <span>Location</span>
+                    <input
+                      value={location}
+                      placeholder="City, State"
+                      onChange={(event) => setLocation(event.target.value)}
+                    />
+                  </label>
+
+                  <label className="field">
+                    <span>Postal code</span>
+                    <input
+                      value={postalCode}
+                      onChange={(event) => setPostalCode(event.target.value)}
+                    />
+                  </label>
+
+                  <label className="field span-2">
+                    <span>Condition description</span>
+                    <input
+                      value={conditionDescription}
+                      onChange={(event) => setConditionDescription(event.target.value)}
+                    />
+                  </label>
+
+                  <label className="field">
+                    <span>Shipping service</span>
+                    <input
+                      value={shippingService}
+                      placeholder="USPSPriority"
+                      onChange={(event) => setShippingService(event.target.value)}
+                    />
+                  </label>
+
+                  <label className="field">
+                    <span>Shipping cost</span>
+                    <input
+                      inputMode="decimal"
+                      value={shippingCost}
+                      placeholder="0.00"
+                      onChange={(event) => setShippingCost(event.target.value)}
+                    />
+                  </label>
+
+                  <label className="field check-row span-2">
+                    <input
+                      type="checkbox"
+                      checked={returnsAccepted}
+                      onChange={(event) => setReturnsAccepted(event.target.checked)}
+                    />
+                    Returns accepted
+                  </label>
+
+                  {returnsAccepted ? (
+                    <>
+                      <label className="field">
+                        <span>Returns within</span>
+                        <select
+                          value={returnsWithin}
+                          onChange={(event) => setReturnsWithin(event.target.value)}
+                        >
+                          <option value="Days_14">14 days</option>
+                          <option value="Days_30">30 days</option>
+                          <option value="Days_60">60 days</option>
+                          <option value="Days_90">90 days</option>
+                        </select>
+                      </label>
+
+                      <label className="field">
+                        <span>Return shipping paid by</span>
+                        <select
+                          value={returnPaidBy}
+                          onChange={(event) => setReturnPaidBy(event.target.value)}
+                        >
+                          <option value="Buyer">Buyer</option>
+                          <option value="Seller">Seller</option>
+                        </select>
+                      </label>
+                    </>
+                  ) : null}
+
+                  <label className="field span-2">
+                    <span>Picture URLs (one per line)</span>
+                    <textarea
+                      rows={4}
+                      value={picturesText}
+                      placeholder="https://…"
+                      onChange={(event) => setPicturesText(event.target.value)}
+                    />
+                  </label>
+
+                  <label className="field span-2">
+                    <span>Item specifics (Name: Value; Value)</span>
+                    <textarea
+                      rows={4}
+                      value={specificsText}
+                      placeholder={"Brand: Canon\nFocal Length: 50mm"}
+                      onChange={(event) => setSpecificsText(event.target.value)}
+                    />
+                  </label>
+                </>
+              ) : null}
+
               <label className="field span-2">
                 <span>Description (HTML allowed)</span>
                 <textarea
@@ -422,27 +736,48 @@ export default function ListingDetailDrawer({
             </div>
           </section>
 
-          <section className="section">
-            <h3>Save to this account</h3>
-            <p className="muted small">
-              Sends the edits above with <code>ReviseFixedPriceItem</code>, changing the live
-              listing on {sourceAccount?.username ?? "this account"}. Nothing else is
-              created.
-            </p>
-            <div className="actions">
-              <button
-                type="button"
-                className="btn"
-                onClick={() => void saveToEbay()}
-                disabled={working}
-              >
-                {busy === "revise" ? "Saving…" : "Push edits to eBay"}
-              </button>
-            </div>
-          </section>
+          {isDraft ? (
+            <section className="section">
+              <h3>Save draft</h3>
+              <p className="muted small">
+                Saves these details in Storefront Console only. Use <strong>Publish to eBay</strong>{" "}
+                above when the draft is ready to go live.
+              </p>
+              <div className="actions">
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void saveDraft()}
+                  disabled={working}
+                >
+                  {busy === "draft" ? "Saving…" : "Save draft"}
+                </button>
+              </div>
+            </section>
+          ) : (
+            <section className="section">
+              <h3>Save to this account</h3>
+              <p className="muted small">
+                Sends the edits above with <code>ReviseFixedPriceItem</code>, changing the live
+                listing on {sourceAccount?.username ?? "this account"}. Nothing else is
+                created.
+              </p>
+              <div className="actions">
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void saveToEbay()}
+                  disabled={working}
+                >
+                  {busy === "revise" ? "Saving…" : "Push edits to eBay"}
+                </button>
+              </div>
+            </section>
+          )}
 
           {reviseResult ? <ReviseResultView result={reviseResult} /> : null}
 
+          {!isDraft ? (
           <section className="section">
             <h3>Transfer to another storefront</h3>
 
@@ -527,6 +862,7 @@ export default function ListingDetailDrawer({
               </>
             )}
           </section>
+          ) : null}
 
           {result ? <TransferResultView result={result} /> : null}
         </div>

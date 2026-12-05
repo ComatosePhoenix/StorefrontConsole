@@ -104,6 +104,38 @@ export interface TransferOverrides {
   listingDuration?: string;
 }
 
+/**
+ * Fields accepted when creating or saving a local draft. A draft has no eBay
+ * item id yet, so every field is optional except the owning account.
+ */
+export interface DraftInput {
+  accountId: string;
+  title?: string;
+  description?: string;
+  price?: number | null;
+  quantity?: number;
+  categoryId?: string | null;
+  categoryName?: string | null;
+  sku?: string | null;
+  conditionId?: string | null;
+  conditionDescription?: string | null;
+  listingDuration?: string | null;
+  dispatchTimeMax?: number | null;
+  country?: string | null;
+  postalCode?: string | null;
+  location?: string | null;
+  pictures?: string[];
+  itemSpecifics?: ItemSpecific[];
+  shippingService?: string | null;
+  shippingCost?: number | null;
+  returnsAccepted?: boolean | null;
+  returnsWithin?: string | null;
+  returnShippingPaidBy?: string | null;
+}
+
+/** Patch for an existing draft; the owning account cannot be changed. */
+export type DraftUpdate = Partial<Omit<DraftInput, "accountId">>;
+
 export type ImageMode = "reuse" | "rehost";
 
 export interface TransferRequest {

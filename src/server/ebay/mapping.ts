@@ -119,6 +119,11 @@ const MARKETPLACE_CURRENCY: Record<string, string> = {
   EBAY_PL: "PLN",
 };
 
+/** Currency used by the target marketplace when a listing is first created. */
+export function marketplaceCurrency(marketplaceId: string): string {
+  return MARKETPLACE_CURRENCY[marketplaceId] ?? "USD";
+}
+
 export type BuildRoot =
   | "AddFixedPriceItemRequest"
   | "VerifyAddFixedPriceItemRequest"
@@ -163,13 +168,13 @@ export function buildFixedPriceXml(input: BuildInput): BuildResult {
     throw new Error("ReviseFixedPriceItemRequest requires an item id.");
   }
 
-  const marketplaceCurrency = MARKETPLACE_CURRENCY[input.targetMarketplaceId] ?? "USD";
-  const sourceCurrency = listing.currency ?? marketplaceCurrency;
+  const targetCurrency = marketplaceCurrency(input.targetMarketplaceId);
+  const sourceCurrency = listing.currency ?? targetCurrency;
   // An existing listing cannot change currency, so a revise keeps the original one.
-  const currency = isRevise ? sourceCurrency : marketplaceCurrency;
-  if (!isRevise && sourceCurrency !== marketplaceCurrency) {
+  const currency = isRevise ? sourceCurrency : targetCurrency;
+  if (!isRevise && sourceCurrency !== targetCurrency) {
     warnings.push(
-      `Source currency ${sourceCurrency} differs from target marketplace currency ${marketplaceCurrency}. eBay may reject the price.`,
+      `Source currency ${sourceCurrency} differs from target marketplace currency ${targetCurrency}. eBay may reject the price.`,
     );
   }
 

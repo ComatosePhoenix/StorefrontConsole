@@ -3,6 +3,8 @@ import type {
   AccountPolicies,
   AppConfig,
   AuthEvent,
+  DraftInput,
+  DraftUpdate,
   ListingActionResult,
   ListingDetail,
   ListingSummary,
@@ -74,14 +76,32 @@ export const api = {
   fetchPolicies: (id: string) =>
     request<AccountPolicies>(`/api/accounts/${id}/policies`, { method: "POST" }),
 
-  listings: (accountId?: string, q?: string) => {
+  listings: (accountId?: string, q?: string, status?: string) => {
     const params = new URLSearchParams();
     if (accountId) params.set("accountId", accountId);
     if (q) params.set("q", q);
+    if (status) params.set("status", status);
     const suffix = params.toString() ? `?${params.toString()}` : "";
     return request<ListingSummary[]>(`/api/listings${suffix}`);
   },
   listing: (id: string) => request<ListingDetail>(`/api/listings/${id}`),
+  createDraft: (input: DraftInput) =>
+    request<ListingDetail>("/api/listings/drafts", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  duplicateAsDraft: (id: string) =>
+    request<ListingDetail>(`/api/listings/${id}/duplicate`, { method: "POST" }),
+  updateDraft: (id: string, patch: DraftUpdate) =>
+    request<ListingDetail>(`/api/listings/${id}/draft`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  publishDraft: (id: string) =>
+    request<ListingActionResult>(`/api/listings/${id}/publish`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
   reviseListing: (id: string, overrides: TransferOverrides) =>
     request<ReviseResult>(`/api/listings/${id}/revise`, {
       method: "POST",

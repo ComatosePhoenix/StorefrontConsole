@@ -133,13 +133,21 @@ export async function syncAccount(accountId: string, maxPages = 25): Promise<Syn
   return { accountId, fetched: uniqueRefs.length, stored, failed };
 }
 
-export function listListings(accountId?: string, query?: string): ListingSummary[] {
+export function listListings(
+  accountId?: string,
+  query?: string,
+  status?: ListingStatus,
+): ListingSummary[] {
   const clauses: string[] = [];
   const params: unknown[] = [];
 
   if (accountId) {
     clauses.push("l.account_id = ?");
     params.push(accountId);
+  }
+  if (status) {
+    clauses.push("l.status = ?");
+    params.push(status);
   }
   if (query && query.trim()) {
     const like = `%${query.trim()}%`;

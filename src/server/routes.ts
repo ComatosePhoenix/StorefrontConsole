@@ -21,6 +21,12 @@ import {
   syncAccount,
 } from "./services/listings.ts";
 import {
+  createDraft,
+  duplicateAsDraft,
+  publishDraft,
+  updateDraft,
+} from "./services/drafts.ts";
+import {
   activateListing,
   deactivateListing,
   removeListing,
@@ -200,7 +206,12 @@ api.post(
 api.get("/listings", (req, res) => {
   const accountId = typeof req.query.accountId === "string" ? req.query.accountId : undefined;
   const q = typeof req.query.q === "string" ? req.query.q : undefined;
-  res.json(listListings(accountId, q));
+  const rawStatus = req.query.status;
+  const status =
+    rawStatus === "active" || rawStatus === "ended" || rawStatus === "draft"
+      ? rawStatus
+      : undefined;
+  res.json(listListings(accountId, q, status));
 });
 
 api.get("/listings/:id", (req, res) => {
@@ -253,11 +264,66 @@ const reviseSchema = z.object({
   overrides: overridesSchema.optional(),
 });
 
+const itemSpecificSchema = z.object({
+  name: z.string().min(1),
+  values: z.array(z.string()).min(1),
+});
+
+const draftFieldsSchema = z.object({
+  title: z.string().max(80).optional(),
+  description: z.string().max(500_000).optional(),
+  price: z.number().positive().nullable().optional(),
+  quantity: z.number().int().min(1).max(100_000).optional(),
+  categoryId: z.string().max(50).nullable().optional(),
+  categoryName: z.string().max(200).nullable().optional(),
+  sku: z.string().max(50).nullable().optional(),
+  conditionId: z.string().max(20).nullable().optional(),
+  conditionDescription: z.string().max(1000).nullable().optional(),
+  listingDuration: z.string().max(20).nullable().optional(),
+  dispatchTimeMax: z.number().int().min(0).max(30).nullable().optional(),
+  country: z.string().max(10).nullable().optional(),
+  postalCode: z.string().max(20).nullable().optional(),
+  location: z.string().max(100).nullable().optional(),
+  pictures: z.array(z.string().max(2000)).max(24).optional(),
+  itemSpecifics: z.array(itemSpecificSchema).max(60).optional(),
+  shippingService: z.string().max(50).nullable().optional(),
+  shippingCost: z.number().min(0).max(100000).nullable().optional(),
+  returnsAccepted: z.boolean().nullable().optional(),
+  returnsWithin: z.string().max(30).nullable().optional(),
+  returnShippingPaidBy: z.string().max(20).nullable().optional(),
+});
+
+const draftCreateSchema = draftFieldsSchema.extend({
+  accountId: z.string().min(1),
+});
+
 api.post(
   "/listings/:id/revise",
   wrap(async (req, res) => {
     const body = reviseSchema.parse(req.body);
     res.json(await reviseListing(req.params.id as string, body.overrides ?? {}));
+  }),
+);
+
+api.post("/listings/drafts", (req, res) => {
+  const body = draftCreateSchema.parse(req.body);
+  res.json(createDraft(body));
+});
+
+api.post("/listings/:id/duplicate", (req, res) => {
+  res.json(duplicateAsDraft(req.params.id as string));
+});
+
+api.patch("/listings/:id/draft", (req, res) => {
+  const body = draftFieldsSchema.parse(req.body);
+  res.json(updateDraft(req.params.id as string, body));
+});
+
+api.post(
+  "/listings/:id/publish",
+  wrap(async (req, res) => {
+    const body = reviseSchema.parse(req.body ?? {});
+    res.json(await publishDraft(req.params.id as string, body.overrides ?? {}));
   }),
 );
 

@@ -5,10 +5,10 @@ It downloads active listings into a local SQLite database, lets you edit them, a
 creates copies on a **different** account — which is the only way eBay supports moving
 a listing between storefronts.
 
-> **Status: v0.3 — moves, lifecycle, and in-place editing.**
+> **Status: v0.4 — moves, lifecycle, in-place editing, and local drafts.**
 > Working: OAuth, listing download, local edit, push edits back to the same account
 > (`ReviseFixedPriceItem`), verify, create-on-target, automatic source end on transfer,
-> activate/deactivate/delete, transfer history.
+> activate/deactivate/delete, local draft listings, draft publishing, transfer history.
 > Not built yet: bulk actions, scheduled sync, orders, and a category picker.
 
 ---
@@ -22,6 +22,8 @@ a listing between storefronts.
 | Download listings | `GetMyeBaySelling` (active list) + `GetItem` per listing |
 | Store everything locally | SQLite (`data/app.db`), including shipping, returns and item specifics |
 | Edit before copying | Title, description, price, quantity, category, SKU, dispatch time |
+| Draft listings | Create locally, edit, and duplicate before publishing |
+| Publish a draft | `AddFixedPriceItem` on the draft's own account, then store the new item id |
 | Push edits to the same account | `ReviseFixedPriceItem` (fixed-price listings) |
 | Validate before creating | `VerifyAddFixedPriceItem` (creates nothing) |
 | Move A → B | `AddFixedPriceItem` on the target, then `EndFixedPriceItem` on the source |
@@ -199,6 +201,28 @@ Open a listing and use **Listing controls**:
 - **Delete** ends a live listing first (unless you choose otherwise through the API), then
   removes the local row. eBay keeps its own ended-listing history; this app cannot erase it.
 
+### Draft listings
+
+A draft is a listing that exists **only in Storefront Console**. It is never sent to eBay
+until you publish it, so it is safe to save half-finished work.
+
+- **New draft** on the Listings page opens a composer for a blank listing. Pick the account,
+  then fill in title, price, quantity, category, condition, pictures, item specifics,
+  shipping and returns.
+- **Duplicate as draft** on any listing copies its current local data into a new draft with
+  no eBay item id. This is the fastest way to start from a real listing.
+- The **Drafts** status filter shows only local drafts.
+- Opening a draft lets you **Save draft** (local only) or **Publish to eBay**. Publishing
+  saves your edits first, then calls `AddFixedPriceItem` on the draft's own account. On
+  success the draft row is replaced by a normal `active` listing under the new eBay item id.
+- **Delete** on a draft only removes the local row. Nothing changes on eBay.
+
+Drafts skip transfer and revise: there is no live listing to move or revise yet. Publish
+first, then use the normal move/lifecycle tools.
+
+If the account uses business policies, the draft is published with its saved
+`SellerProfiles`. Otherwise the draft's own shipping and return fields are used.
+
 ### Things that will bite you
 
 - **eBay has no cross-account move API.** A move is create-then-end: the target gets a
@@ -263,6 +287,7 @@ src/
       transfer.ts            verify/create orchestration + audit
       revise.ts              push edits to the listing's own account
       lifecycle.ts           end/relist/delete + source end on transfer
+      drafts.ts              local draft create/edit/duplicate/publish
   client/
     App.tsx                  shell and navigation
     pages/                   accounts, listings, drawer, transfers
