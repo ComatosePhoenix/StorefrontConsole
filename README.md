@@ -1,0 +1,306 @@
+# Storefront Console
+
+A local-first eBay listing manager for one person running multiple seller accounts.
+It downloads active listings into a local SQLite database, lets you edit them, and
+creates copies on a **different** account — which is the only way eBay supports moving
+a listing between storefronts.
+
+> **Status: v0.2 — transfer + in-place editing.**
+> Working: OAuth, listing download, local edit, push edits back to the same account
+> (`ReviseFixedPriceItem`), verify, create-on-target, transfer history.
+> Not built yet: ending live listings, bulk actions, scheduled sync, orders, and a
+> category picker.
+
+---
+
+## What it does
+
+| Capability | How |
+| --- | --- |
+| Connect multiple eBay sellers | OAuth 2.0 authorization-code flow, one token set per account |
+| Keep tokens alive | Refresh tokens stored encrypted, access tokens refreshed automatically |
+| Download listings | `GetMyeBaySelling` (active list) + `GetItem` per listing |
+| Store everything locally | SQLite (`data/app.db`), including shipping, returns and item specifics |
+| Edit before copying | Title, description, price, quantity, category, SKU, dispatch time |
+| Push edits to the same account | `ReviseFixedPriceItem` (fixed-price listings) |
+| Validate before creating | `VerifyAddFixedPriceItem` (creates nothing) |
+| Copy A → B | `AddFixedPriceItem` on the target account |
+| Handle business policies | Fetches policies from the Account API, applies `SellerProfiles` |
+| Handle images | Reuse eBay-hosted URLs, or re-upload via the Commerce Media API |
+| Audit every change | Request/response XML saved in `transfers` and `revisions` |
+
+### Why Trading API instead of Inventory API?
+
+- Existing listings are often legacy listings; `GetItem`/`GetSellerList` sees all of them.
+- `AddFixedPriceItem` works without business policies and without a catalog product.
+- Sandbox `publishOffer` has been returning `25002 System error` for many developers
+  through 2026, which makes the Inventory API a poor first path.
+- `UploadSiteHostedPictures` was decommissioned on 2026-09-30, so image re-hosting uses
+  the Commerce Media API instead.
+
+The Inventory API adapter can be added later behind the same transfer service.
+
+---
+
+## Requirements
+
+- Node.js **22.6+** (this project was scaffolded and tested on Node 26).
+  Node's built-in TypeScript stripping runs the server with no build step.
+- An eBay developer keyset (sandbox is fine to start).
+- A **sandbox test seller** to authorize against.
+
+---
+
+## Quick start
+
+```powershell
+npm install
+Copy-Item .env.example .env
+# edit .env with your eBay keyset
+npm run dev
+```
+
+Open <http://localhost:5173>.
+
+Other commands:
+
+```powershell
+npm run typecheck     # server + client TypeScript
+npm run selftest      # offline XML parse/build tests
+npm run build         # production client bundle into dist/
+npm start             # serve API + built client from one process
+npm run db:reset      # delete the local database
+```
+
+---
+
+## eBay setup
+
+### 1. Create a keyset
+
+1. Sign in at <https://developer.ebay.com>.
+2. Open **My Account → Application Keys**.
+3. Copy the sandbox **Client ID (App ID)** and **Client Secret (Cert ID)**.
+
+Put them in `.env`:
+
+```ini
+EBAY_ENVIRONMENT=sandbox
+EBAY_CLIENT_ID=Your-App-ID
+EBAY_CLIENT_SECRET=Your-Cert-ID
+```
+
+### 2. Register a redirect URL (RuName)
+
+In **User Tokens → Get a Token from eBay via Your Application**, add an eBay redirect URL:
+
+- **Auth Accepted URL**: must be **HTTPS**. eBay does not accept `http://localhost`.
+- Point it at: `https://<your-public-host>/api/auth/callback`
+- The portal generates an **RuName** — that string (not the URL) is the OAuth
+  `redirect_uri`. Put it in `.env`:
+
+```ini
+EBAY_RUNAME=Your-RuName
+PUBLIC_BASE_URL=https://<your-public-host>
+```
+
+These three values must describe the same host:
+
+| Where | Value |
+| --- | --- |
+| RuName **Auth Accepted URL** | `${PUBLIC_BASE_URL}/api/auth/callback` |
+| `.env` `PUBLIC_BASE_URL` | the tunnel/app host, no trailing slash |
+| Running tunnel | forwards to `http://localhost:5174` |
+
+Quick tunnels get a new hostname every time they start, so update both the portal
+URL and `.env`, then restart the server. A mismatch sends eBay to a URL this app
+never sees, which looks like "sign-in worked but no account appeared".
+
+#### Getting an HTTPS URL on your machine
+
+Pick one:
+
+- **Cloudflare Tunnel** (no account needed for quick tunnels):
+  ```powershell
+  cloudflared tunnel --url http://localhost:5174
+  ```
+  Copy the `https://….trycloudflare.com` URL, then set:
+  ```ini
+  PUBLIC_BASE_URL=https://your-tunnel.trycloudflare.com
+  ```
+  and register `https://your-tunnel.trycloudflare.com/api/auth/callback` in the portal.
+- **ngrok**: `ngrok http 5174`
+- **Your own domain** with a reverse proxy to `localhost:5174`.
+
+The tunnel only needs to be up while you authorize and refresh tokens; afterwards the
+app refreshes tokens in the background.
+
+### 3. Scopes
+
+Defaults:
+
+```
+https://api.ebay.com/oauth/api_scope
+https://api.ebay.com/oauth/api_scope/sell.inventory
+https://api.ebay.com/oauth/api_scope/sell.account
+```
+
+New sandbox keysets normally grant these. If authorization fails with `invalid_scope`,
+trim `EBAY_SCOPES` to only what your keyset has enabled (the base scope is enough for
+reading and creating listings; `sell.account` is only needed to fetch business policies).
+
+### 4. Create a sandbox seller
+
+1. Go to <https://developer.ebay.com/sandbox/register>.
+2. Create a test user with a password.
+3. In the app, **Connect account** and sign in as that sandbox user.
+
+**Connect account** opens eBay in a new tab; the Accounts page keeps polling and updates
+as soon as the account is stored. If the tab closes or the connection fails, expand
+**Connection diagnostics** on the Accounts page to see the exact step and eBay error.
+
+Repeat for a second sandbox seller to test cross-account transfer.
+
+> Set `EBAY_ENVIRONMENT=production` and swap in production keys to go live. Never mix
+> sandbox and production accounts: the app blocks transfers across environments.
+
+---
+
+## How the transfer works
+
+```
+Account A (source)                              Account B (target)
+───────────────────                             ───────────────────
+GetMyeBaySelling ─┐
+                  ├─ GetItem ──► local SQLite ──► edit ──► VerifyAddFixedPriceItem
+GetItem ──────────┘                                  │          │
+                                                     │          ▼
+                                                     │   AddFixedPriceItem
+                                                     │          │
+                                                     │ store new ItemID + XML audit
+                                                     ▼
+                                          ReviseFixedPriceItem (same account)
+```
+
+1. **Sync** pulls active listings for one or all accounts.
+2. Open a listing and edit the fields you want to change.
+3. **Push edits to eBay** sends `ReviseFixedPriceItem` for the listing's own account.
+   The local copy is updated only when eBay accepts the change. Every attempt is
+   written to the `revisions` table with its request/response XML.
+4. **Verify** calls eBay's validation endpoint. Nothing is created; errors and warnings
+   are shown with the raw XML.
+5. **Create on target** repeats the request as a real `AddFixedPriceItem`.
+6. The new item id is stored and mirrored into the target account's local listing table.
+7. From then on, a normal sync of the target account will keep it up to date.
+
+### Things that will bite you
+
+- **eBay has no cross-account move API.** Copying creates a brand-new listing with a new
+  item id. The source listing is not touched.
+- **Revisions only work on fixed-price listings** and only change the fields the app
+  sends. Auction listings need a different call and are rejected by this screen.
+- **Duplicate content**: do not list the same physical item on two storefronts unless you
+  can actually fulfil both. eBay's duplicate-listing policy applies across accounts.
+- **Business policies**: if the target account uses them, the app must send
+  `SellerProfiles` (shipping/payment/return ids). Fetch policies on the Accounts page and
+  pick defaults, or eBay rejects the copy.
+- **Currency**: a USD listing copied to `EBAY_GB` (GBP) will be rejected or mispriced. The
+  preview warns you; convert prices yourself.
+- **Categories** are marketplace-specific. A US category id usually does not exist on the
+  UK site.
+- **Images**: reusing `i.ebayimg.com` URLs is fastest and usually works. If eBay rejects
+  them, switch to “Re-upload to target via Media API”.
+- **Sandbox** item creation can be flaky. Use **Verify** first; a `25002` system error is
+  usually eBay's sandbox, not your request.
+
+---
+
+## Data and security
+
+- `data/app.db` — SQLite database (gitignored).
+- `data/.secret` — AES-256 key generated on first run if `APP_ENCRYPTION_KEY` is empty.
+- Access and refresh tokens are encrypted with AES-256-GCM before being written to SQLite.
+- The server binds to `127.0.0.1` only.
+- `.env` is gitignored. Never commit keys.
+- Deleting an account deletes its local listings (`ON DELETE CASCADE`); transfer history
+  remains.
+
+If you move the database to another machine, copy `data/.secret` too (or set the same
+`APP_ENCRYPTION_KEY`), otherwise stored tokens cannot be decrypted.
+
+---
+
+## Project layout
+
+```
+src/
+  shared/types.ts            DTOs shared by server and client
+  server/
+    index.ts                 Express bootstrap, static hosting
+    routes.ts                HTTP API
+    db.ts                    SQLite schema + helpers
+    env.ts                   environment configuration
+    crypto.ts                AES-256-GCM token encryption
+    model.ts                 row types and DTO mappers
+    ebay/
+      endpoints.ts           sandbox/production hosts
+      oauth.ts               authorize URL, code exchange, refresh
+      trading.ts             Trading API client + GetItem/GetMyeBaySelling/GetUser
+      media.ts               Commerce Media API image re-hosting
+      mapping.ts             GetItem → local model; local model → AddFixedPriceItem XML
+      xml.ts                 parser, escaping, ordered serialiser
+    services/
+      accounts.ts            connect, tokens, business policies
+      listings.ts            sync and local queries
+      policies.ts            business-policy resolution helpers
+      transfer.ts            verify/create orchestration + audit
+      revise.ts              push edits to the listing's own account
+  client/
+    App.tsx                  shell and navigation
+    pages/                   accounts, listings, drawer, transfers
+    styles.css               dark UI
+scripts/selftest.ts          offline parser/builder assertions
+```
+
+---
+
+## Troubleshooting
+
+| Symptom | Cause / fix |
+| --- | --- |
+| Sign-in completes but no account appears | Open **Accounts → Connection diagnostics** and read the last event. `OAuth state is missing or expired` means the callback never reached this server (stale tunnel/RuName URL) or took over 15 minutes. `Connection failed` shows the token/`GetUser` error. |
+| Diagnostics shows only `authorize`, never `callback` | eBay never reached this host. The RuName's Auth Accepted URL is pointing at an old tunnel host or a different machine. Update it to the current `${PUBLIC_BASE_URL}/api/auth/callback`. |
+| Callback lands on the app root or another path | Newer builds forward the OAuth params to `/api/auth/callback` and log “OAuth response arrived at an unexpected path”. Fix the RuName URL to remove the warning. |
+| `Wrong eBay callback URL` page | eBay reached the server, but at a path other than `/api/auth/callback`. Fix the RuName's Auth Accepted URL to exactly `${PUBLIC_BASE_URL}/api/auth/callback`. |
+| `invalid_scope` on authorize | A requested scope is not enabled on the keyset. Trim `EBAY_SCOPES`. |
+| `invalid_request` / redirect mismatch | `EBAY_RUNAME` is wrong, or the RuName's Auth Accepted URL does not match `PUBLIC_BASE_URL/api/auth/callback`. |
+| Connection returns to the wrong address | The browser returns to the origin the connection started from. Use the app at the same host you opened, or set `APP_URL` to the UI you actually use. |
+| `no password and no token` | The Trading call did not receive a user token — usually a missing/expired token or missing base scope. Reconnect the account. |
+| Business policy error on create | Enable business policies for the target account, fetch policies, choose all three defaults. |
+| `21919100` / category error | Category id belongs to another marketplace. Change it on the listing. |
+| Price/currency error | Source and target marketplaces use different currencies. Convert the price. |
+| Image error | Switch image mode to “Re-upload via Media API”. |
+| Sandbox `25002` | eBay sandbox instability; retry or use Verify. |
+| Account shows “reconnect” | Refresh token expired (~18 months) or was revoked. Connect again. |
+
+---
+
+## Roadmap
+
+1. **Scheduled sync** — background refresh on an interval with rate-limit awareness.
+2. **Bulk transfer** — select many listings, queue them, show per-item results.
+3. **End listings on target** — `EndFixedPriceItem`, plus a revisions/history view.
+4. **Inventory API adapter** — for accounts fully migrated to SKU-based inventory.
+5. **Category + item specifics picker** — Taxonomy API `getCategorySuggestions` and
+   `getItemAspectsForCategory` (the old `GetCategories` call is gone).
+6. **Description editor** — templates, shared blocks, per-account branding.
+7. **Multi-marketplace pricing** — currency conversion and rounding rules.
+8. **CSV import/export** — bulk edits outside the UI.
+9. **Tests** — real integration tests against sandbox with recorded fixtures.
+
+---
+
+## License
+
+Private / unlicensed. Use at your own risk; you are responsible for complying with the
+eBay API License Agreement and selling policies.

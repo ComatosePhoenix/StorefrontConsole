@@ -1,0 +1,264 @@
+import { all, get, run } from "../db.ts";
+import {
+  rowToAccount,
+  rowToTransfer,
+  type AccountRow,
+  type ListingRow,
+  type TransferRow,
+} from "../model.ts";
+import { randomId } from "../crypto.ts";
+import { getAccountRow } from "./accounts.ts";
+import { getListingRow, listingId, upsertListing } from "./listings.ts";
+import { missingPolicyKinds, resolvePolicies } from "./policies.ts";
+import { buildFixedPriceXml } from "../ebay/mapping.ts";
+import { createImageFromUrl } from "../ebay/media.ts";
+import {
+  errorSummary,
+  isAckSuccess,
+  tradingCall,
+  type EbayError,
+} from "../ebay/trading.ts";
+import { textOf } from "../ebay/xml.ts";
+import { httpError } from "../http.ts";
+import type {
+  ImageMode,
+  Transfer,
+  TransferRequest,
+  TransferResult,
+} from "../../shared/types.ts";
+
+function uniqueStrings(values: string[]): string[] {
+  return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
+}
+
+async function resolvePictures(
+  target: AccountRow,
+  source: ListingRow,
+  mode: ImageMode,
+): Promise<{ pictures: string[]; warnings: string[] }> {
+  const original = uniqueStrings(
+    (() => {
+      try {
+        return JSON.parse(source.pictures_json) as string[];
+      } catch {
+        return [];
+      }
+    })(),
+  );
+
+  if (mode !== "rehost" || original.length === 0) {
+    return { pictures: original, warnings: [] };
+  }
+
+  const warnings: string[] = [];
+  const rehosted = await Promise.all(
+    original.slice(0, 12).map(async (url) => {
+      const next = await createImageFromUrl(target, url);
+      if (!next) warnings.push(`Could not re-host image, reusing source URL: ${url}`);
+      return next ?? url;
+    }),
+  );
+
+  return { pictures: uniqueStrings(rehosted), warnings };
+}
+
+export async function runTransfer(
+  request: TransferRequest,
+  mode: "verify" | "create",
+): Promise<TransferResult> {
+  const listing = getListingRow(request.sourceListingId);
+  const source = getAccountRow(listing.account_id);
+  const target = getAccountRow(request.targetAccountId);
+
+  if (source.id === target.id) {
+    throw httpError(400, "Source and target accounts are the same.");
+  }
+  if (source.environment !== target.environment) {
+    throw httpError(
+      400,
+      "Source and target accounts belong to different eBay environments.",
+    );
+  }
+
+  const { businessPolicies, policyIds } = resolvePolicies(target);
+  if (businessPolicies) {
+    const missing = missingPolicyKinds(policyIds);
+    if (missing.length > 0) {
+      throw httpError(
+        400,
+        `Target account uses business policies but is missing: ${missing.join(", ")}. Fetch policies on the Accounts page and choose defaults.`,
+      );
+    }
+  }
+
+  const { pictures, warnings: imageWarnings } = await resolvePictures(
+    target,
+    listing,
+    request.imageMode ?? "reuse",
+  );
+
+  const { xml, warnings: buildWarnings } = buildFixedPriceXml({
+    root: mode === "verify" ? "VerifyAddFixedPriceItemRequest" : "AddFixedPriceItemRequest",
+    listing,
+    pictures,
+    overrides: request.overrides ?? {},
+    businessPolicies,
+    policyIds,
+    targetMarketplaceId: target.marketplace_id,
+  });
+
+  const callName = mode === "verify" ? "VerifyAddFixedPriceItem" : "AddFixedPriceItem";
+  const response = await tradingCall(target, callName, xml);
+  const success = isAckSuccess(response.ack);
+
+  const responseWarnings = response.errors
+    .filter((error) => error.severity === "Warning")
+    .map((error) => `${error.code ? `[${error.code}] ` : ""}${error.longMessage || error.shortMessage}`);
+
+  const warnings = uniqueStrings([...imageWarnings, ...buildWarnings, ...responseWarnings]);
+  const errors = response.errors.filter((error) => error.severity !== "Warning");
+  const failureMessage = success ? null : errorSummary(response.errors) || `eBay returned ${response.ack}`;
+
+  const transferId = randomId("tr_");
+  const now = Date.now();
+  const status = success ? (mode === "verify" ? "verified" : "created") : "failed";
+
+  let newItemId: string | null = null;
+  if (mode === "create" && success) {
+    newItemId = textOf(response.node.ItemID).trim() || null;
+  }
+
+  run(
+    `INSERT INTO transfers (
+       id, source_listing_id, source_account_id, target_account_id, status,
+       new_item_id, error, warnings_json, request_xml, response_xml, created_at, finished_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    transferId,
+    listing.id,
+    source.id,
+    target.id,
+    status,
+    newItemId,
+    failureMessage,
+    JSON.stringify(warnings),
+    xml,
+    response.xml,
+    now,
+    now,
+  );
+
+  if (mode === "create" && success && newItemId) {
+    mirrorCreatedListing(listing, target, newItemId, request, pictures, transferId);
+  }
+
+  const transfer = rowToTransfer(
+    {
+      id: transferId,
+      source_listing_id: listing.id,
+      source_account_id: source.id,
+      target_account_id: target.id,
+      status,
+      new_item_id: newItemId,
+      error: failureMessage,
+      warnings_json: JSON.stringify(warnings),
+      request_xml: xml,
+      response_xml: response.xml,
+      created_at: now,
+      finished_at: now,
+    },
+    rowToAccount(source).username,
+    rowToAccount(target).username,
+  );
+
+  return {
+    transfer,
+    ack: response.ack,
+    success,
+    errors: errors.map((error: EbayError) => ({
+      code: error.code,
+      message: error.longMessage || error.shortMessage,
+      severity: error.severity,
+    })),
+    warnings,
+    requestXml: xml,
+    responseXml: response.xml,
+  };
+}
+
+function mirrorCreatedListing(
+  source: ListingRow,
+  target: AccountRow,
+  newItemId: string,
+  request: TransferRequest,
+  pictures: string[],
+  transferId: string,
+): void {
+  const overrides = request.overrides ?? {};
+  const now = Date.now();
+  upsertListing({
+    id: listingId(target.id, newItemId),
+    account_id: target.id,
+    ebay_item_id: newItemId,
+    sku: overrides.sku ?? source.sku,
+    title: (overrides.title ?? source.title).trim(),
+    subtitle: source.subtitle,
+    description: overrides.description ?? source.description,
+    price: overrides.price ?? source.price,
+    currency: source.currency,
+    quantity: Math.max(1, Math.trunc(overrides.quantity ?? source.quantity)),
+    quantity_sold: 0,
+    category_id: overrides.categoryId ?? source.category_id,
+    category_name: source.category_name,
+    condition_id: source.condition_id,
+    condition_description: source.condition_description,
+    listing_type: source.listing_type,
+    listing_duration: overrides.listingDuration ?? source.listing_duration,
+    country: source.country,
+    postal_code: source.postal_code,
+    location: source.location,
+    dispatch_time_max: overrides.dispatchTimeMax ?? source.dispatch_time_max,
+    item_specifics_json: source.item_specifics_json,
+    pictures_json: JSON.stringify(pictures),
+    shipping_json: source.shipping_json,
+    return_policy_json: source.return_policy_json,
+    raw_item_json: null,
+    raw_xml: null,
+    status: "active",
+    source_transfer_id: transferId,
+    last_synced_at: null,
+    created_at: now,
+    updated_at: now,
+  });
+}
+
+export function listTransfers(limit = 100): Transfer[] {
+  const rows = all<TransferRow>(
+    `SELECT t.*,
+            sa.username AS source_name,
+            ta.username AS target_name
+     FROM transfers t
+     LEFT JOIN accounts sa ON sa.id = t.source_account_id
+     LEFT JOIN accounts ta ON ta.id = t.target_account_id
+     ORDER BY t.created_at DESC
+     LIMIT ?`,
+    limit,
+  ) as unknown as (TransferRow & { source_name: string | null; target_name: string | null })[];
+
+  return rows.map((row) => rowToTransfer(row, row.source_name, row.target_name));
+}
+
+export function getTransfer(id: string): TransferResult | null {
+  const row = get<TransferRow>("SELECT * FROM transfers WHERE id = ?", id);
+  if (!row) return null;
+  return {
+    transfer: rowToTransfer(row),
+    ack: row.status === "failed" ? "Failure" : "Success",
+    success: row.status !== "failed",
+    errors: row.error
+      ? [{ code: "", message: row.error, severity: "Error" }]
+      : [],
+    warnings: JSON.parse(row.warnings_json) as string[],
+    requestXml: row.request_xml ?? "",
+    responseXml: row.response_xml ?? "",
+  };
+}

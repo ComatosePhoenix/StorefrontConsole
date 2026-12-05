@@ -1,0 +1,160 @@
+export type Environment = "sandbox" | "production";
+
+export interface PolicySummary {
+  id: string;
+  name: string;
+}
+
+export interface AccountPolicies {
+  fulfillment: PolicySummary[];
+  payment: PolicySummary[];
+  return: PolicySummary[];
+  defaults: {
+    fulfillmentPolicyId?: string;
+    paymentPolicyId?: string;
+    returnPolicyId?: string;
+  };
+}
+
+export interface Account {
+  id: string;
+  environment: Environment;
+  ebayUserId: string | null;
+  username: string | null;
+  marketplaceId: string;
+  siteId: number;
+  businessPoliciesEnabled: boolean;
+  policies: AccountPolicies | null;
+  accessTokenExpiresAt: number | null;
+  refreshTokenExpiresAt: number | null;
+  tokenValid: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ItemSpecific {
+  name: string;
+  values: string[];
+}
+
+export type ListingStatus = "active" | "ended" | "draft";
+
+export interface ListingSummary {
+  id: string;
+  accountId: string;
+  ebayItemId: string | null;
+  sku: string | null;
+  title: string;
+  price: number | null;
+  currency: string | null;
+  quantity: number;
+  quantitySold: number;
+  categoryId: string | null;
+  categoryName: string | null;
+  conditionId: string | null;
+  pictureUrl: string | null;
+  status: ListingStatus;
+  sourceTransferId: string | null;
+  lastSyncedAt: number | null;
+  updatedAt: number;
+}
+
+export interface ListingDetail extends ListingSummary {
+  subtitle: string | null;
+  description: string;
+  conditionDescription: string | null;
+  listingType: string | null;
+  listingDuration: string | null;
+  country: string | null;
+  postalCode: string | null;
+  location: string | null;
+  dispatchTimeMax: number | null;
+  itemSpecifics: ItemSpecific[];
+  pictures: string[];
+  shipping: unknown;
+  returnPolicy: unknown;
+  rawItem: unknown;
+}
+
+export type TransferStatus = "verified" | "created" | "failed";
+
+export interface Transfer {
+  id: string;
+  sourceListingId: string;
+  sourceAccountId: string;
+  targetAccountId: string;
+  sourceAccountName: string | null;
+  targetAccountName: string | null;
+  status: TransferStatus;
+  newItemId: string | null;
+  error: string | null;
+  warnings: string[];
+  createdAt: number;
+  finishedAt: number | null;
+}
+
+export interface TransferOverrides {
+  title?: string;
+  description?: string;
+  price?: number;
+  quantity?: number;
+  categoryId?: string;
+  sku?: string;
+  dispatchTimeMax?: number;
+  listingDuration?: string;
+}
+
+export type ImageMode = "reuse" | "rehost";
+
+export interface TransferRequest {
+  sourceListingId: string;
+  targetAccountId: string;
+  overrides?: TransferOverrides;
+  imageMode?: ImageMode;
+}
+
+export interface AppConfig {
+  environment: Environment;
+  configured: boolean;
+  clientId: string | null;
+  ruName: string | null;
+  scopes: string[];
+  publicBaseUrl: string;
+  appUrl: string;
+}
+
+export interface AuthEvent {
+  id: string;
+  kind: string;
+  message: string;
+  detail: string | null;
+  createdAt: number;
+}
+
+export interface SyncResult {
+  accountId: string;
+  fetched: number;
+  stored: number;
+  failed: { itemId: string; message: string }[];
+}
+
+export interface TransferResult {
+  transfer: Transfer;
+  ack: string;
+  success: boolean;
+  errors: { code: string; message: string; severity: string }[];
+  warnings: string[];
+  requestXml: string;
+  responseXml: string;
+}
+
+export interface ReviseResult {
+  ack: string;
+  success: boolean;
+  errors: { code: string; message: string; severity: string }[];
+  warnings: string[];
+  requestXml: string;
+  responseXml: string;
+  /** The locally stored listing after the change was applied. */
+  listing: ListingDetail;
+}

@@ -1,0 +1,296 @@
+import { Router, type Request, type Response, type NextFunction } from "express";
+import { z } from "zod";
+import { env, effectiveScopes, isEbayConfigured } from "./env.ts";
+import {
+  completeConnection,
+  connectUrl,
+  deleteAccount,
+  fetchPolicies,
+  listAccounts,
+  updateAccount,
+  verifyAccountToken,
+} from "./services/accounts.ts";
+import {
+  clearAuthEvents,
+  listAuthEvents,
+  logAuthEvent,
+} from "./services/authLog.ts";
+import {
+  deleteListing,
+  getListingDetail,
+  listListings,
+  syncAccount,
+} from "./services/listings.ts";
+import { getTransfer, listTransfers, runTransfer } from "./services/transfer.ts";
+import { reviseListing } from "./services/revise.ts";
+import { consumeOAuthState, peekOAuthState } from "./ebay/oauth.ts";
+import { httpError } from "./http.ts";
+import type {
+  AppConfig,
+  SyncResult,
+  TransferRequest,
+} from "../shared/types.ts";
+
+export const api = Router();
+
+type Handler = (req: Request, res: Response, next: NextFunction) => Promise<unknown>;
+
+const wrap = (handler: Handler) => (req: Request, res: Response, next: NextFunction) => {
+  handler(req, res, next).catch(next);
+};
+
+api.get("/health", (_req, res) => {
+  res.json({ ok: true, now: new Date().toISOString() });
+});
+
+api.get("/config", (_req, res) => {
+  const config: AppConfig = {
+    environment: env.environment,
+    configured: isEbayConfigured(),
+    clientId: env.clientId ? env.clientId : null,
+    ruName: env.ruName || null,
+    scopes: effectiveScopes(),
+    publicBaseUrl: env.publicBaseUrl,
+    appUrl: env.appUrl,
+  };
+  res.json(config);
+});
+
+api.get("/accounts", (_req, res) => {
+  res.json(listAccounts());
+});
+
+api.post("/accounts/connect", (req, res) => {
+  const origin = req.get("origin") ?? req.get("referer") ?? null;
+  res.json({ url: connectUrl(origin) });
+});
+
+/** Builds the post-auth URL on the app origin, dropping any stale query params. */
+function redirectAfterAuth(
+  res: Response,
+  origin: string | null,
+  params: Record<string, string>,
+): void {
+  const url = new URL(origin ?? env.appUrl);
+  url.pathname = "/";
+  url.search = "";
+  for (const [key, value] of Object.entries(params)) {
+    url.searchParams.set(key, value);
+  }
+  res.redirect(url.toString());
+}
+
+api.get(
+  "/auth/callback",
+  wrap(async (req, res) => {
+    const code = typeof req.query.code === "string" ? req.query.code : "";
+    const state = typeof req.query.state === "string" ? req.query.state : "";
+    const error = typeof req.query.error === "string" ? req.query.error : "";
+    const errorDescription =
+      typeof req.query.error_description === "string" ? req.query.error_description : "";
+
+    const pending = peekOAuthState(state);
+    const origin = pending.origin;
+
+    logAuthEvent("callback", "Callback received", {
+      hasCode: Boolean(code),
+      hasState: Boolean(state),
+      error: error || null,
+      origin,
+    });
+
+    if (error || !code) {
+      const message =
+        errorDescription || error || "eBay did not return an authorization code.";
+      // Burn the state so it cannot be replayed.
+      consumeOAuthState(state);
+      logAuthEvent("error", "Authorization was not completed", { error, errorDescription });
+      redirectAfterAuth(res, origin, { authError: message });
+      return;
+    }
+
+    try {
+      const result = await completeConnection(code, state);
+      const params: Record<string, string> = { connected: result.accountId };
+      if (result.warning) params.authWarning = result.warning;
+      redirectAfterAuth(res, result.origin ?? origin, params);
+    } catch (err) {
+      logAuthEvent("error", "Connection failed", (err as Error).message);
+      redirectAfterAuth(res, origin, { authError: (err as Error).message });
+    }
+  }),
+);
+
+api.get("/auth/events", (_req, res) => {
+  res.json(listAuthEvents());
+});
+
+api.delete("/auth/events", (_req, res) => {
+  clearAuthEvents();
+  res.json({ ok: true });
+});
+
+const accountPatchSchema = z.object({
+  businessPoliciesEnabled: z.boolean().optional(),
+  defaults: z
+    .object({
+      fulfillmentPolicyId: z.string().optional(),
+      paymentPolicyId: z.string().optional(),
+      returnPolicyId: z.string().optional(),
+    })
+    .optional(),
+});
+
+api.patch("/accounts/:id", (req, res) => {
+  const body = accountPatchSchema.parse(req.body);
+  res.json(updateAccount(req.params.id as string, body));
+});
+
+api.delete("/accounts/:id", (req, res) => {
+  deleteAccount(req.params.id as string);
+  res.json({ ok: true });
+});
+
+api.get(
+  "/accounts/:id/token",
+  wrap(async (req, res) => {
+    res.json(await verifyAccountToken(req.params.id as string));
+  }),
+);
+
+api.post(
+  "/accounts/sync-all",
+  wrap(async (_req, res) => {
+    const accounts = listAccounts();
+    const results: SyncResult[] = [];
+    for (const account of accounts) {
+      try {
+        results.push(await syncAccount(account.id));
+      } catch (err) {
+        results.push({
+          accountId: account.id,
+          fetched: 0,
+          stored: 0,
+          failed: [{ itemId: "*", message: (err as Error).message }],
+        });
+      }
+    }
+    res.json(results);
+  }),
+);
+
+api.post(
+  "/accounts/:id/sync",
+  wrap(async (req, res) => {
+    res.json(await syncAccount(req.params.id as string));
+  }),
+);
+
+api.post(
+  "/accounts/:id/policies",
+  wrap(async (req, res) => {
+    res.json(await fetchPolicies(req.params.id as string));
+  }),
+);
+
+api.get("/listings", (req, res) => {
+  const accountId = typeof req.query.accountId === "string" ? req.query.accountId : undefined;
+  const q = typeof req.query.q === "string" ? req.query.q : undefined;
+  res.json(listListings(accountId, q));
+});
+
+api.get("/listings/:id", (req, res) => {
+  res.json(getListingDetail(req.params.id as string));
+});
+
+api.delete("/listings/:id", (req, res) => {
+  deleteListing(req.params.id as string);
+  res.json({ ok: true });
+});
+
+const overridesSchema = z.object({
+  title: z.string().min(1).max(80).optional(),
+  description: z.string().max(500_000).optional(),
+  price: z.number().positive().optional(),
+  quantity: z.number().int().min(1).max(100000).optional(),
+  categoryId: z.string().min(1).optional(),
+  sku: z.string().max(50).optional(),
+  dispatchTimeMax: z.number().int().min(0).max(30).optional(),
+  listingDuration: z.string().min(1).optional(),
+});
+
+const transferSchema = z.object({
+  sourceListingId: z.string().min(1),
+  targetAccountId: z.string().min(1),
+  overrides: overridesSchema.optional(),
+  imageMode: z.enum(["reuse", "rehost"]).optional(),
+});
+
+const reviseSchema = z.object({
+  overrides: overridesSchema.optional(),
+});
+
+api.post(
+  "/listings/:id/revise",
+  wrap(async (req, res) => {
+    const body = reviseSchema.parse(req.body);
+    res.json(await reviseListing(req.params.id as string, body.overrides ?? {}));
+  }),
+);
+
+api.get("/transfers", (_req, res) => {
+  res.json(listTransfers());
+});
+
+api.get("/transfers/:id", (req, res) => {
+  const transfer = getTransfer(req.params.id as string);
+  if (!transfer) throw httpError(404, "Transfer not found");
+  res.json(transfer);
+});
+
+api.post(
+  "/transfers/verify",
+  wrap(async (req, res) => {
+    const body = transferSchema.parse(req.body) as TransferRequest;
+    res.json(await runTransfer(body, "verify"));
+  }),
+);
+
+api.post(
+  "/transfers/create",
+  wrap(async (req, res) => {
+    const body = transferSchema.parse(req.body) as TransferRequest;
+    res.json(await runTransfer(body, "create"));
+  }),
+);
+
+/**
+ * If eBay (or a mistyped RuName) sends the browser to the wrong path under
+ * /api/auth, show a page that explains the mismatch instead of a bare 404.
+ */
+api.use("/auth", (req, res) => {
+  const expected = `${env.publicBaseUrl}/api/auth/callback`;
+  logAuthEvent("error", "Unknown /api/auth path", { path: req.originalUrl, expected });
+  res.status(404).type("html").send(`<!doctype html>
+<html><head><meta charset="utf-8"><title>Wrong eBay callback URL</title>
+<style>body{font-family:system-ui,sans-serif;max-width:640px;margin:60px auto;padding:0 20px;line-height:1.5;color:#1b2733}
+code{background:#eef2f7;padding:2px 6px;border-radius:4px}</style></head>
+<body>
+<h1>The eBay callback path does not match</h1>
+<p>eBay sent the browser to <code>${escapeHtml(req.originalUrl)}</code>, but this app only handles
+<code>/api/auth/callback</code>.</p>
+<p>Fix the RuName's <strong>Auth Accepted URL</strong> so it is exactly:</p>
+<p><code>${escapeHtml(expected)}</code></p>
+<p>Then start the connection again from the Accounts page.</p>
+</body></html>`);
+});
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+export { };
