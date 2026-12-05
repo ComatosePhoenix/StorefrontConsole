@@ -149,6 +149,52 @@ export async function getMyeBaySellingActive(
   return { items, totalPages };
 }
 
+export interface TradingExchange extends TradingResult {
+  /** The XML that was sent, kept for the diagnostics viewer. */
+  requestXml: string;
+}
+
+function isAuctionListing(listingType: string | null): boolean {
+  // eBay calls auctions "Chinese" in the Trading API; Dutch is auction-style too.
+  return /auction|chinese|dutch/i.test(listingType ?? "");
+}
+
+function lifecycleEnvelope(callName: string, itemId: string, reason: string): string {
+  return `<?xml version="1.0" encoding="utf-8"?>
+<${callName}Request xmlns="urn:ebay:apis:eBLBaseComponents">
+  <ErrorLanguage>en_US</ErrorLanguage>
+  <WarningLevel>High</WarningLevel>
+  <ItemID>${itemId.replace(/[^0-9]/g, "")}</ItemID>${reason}</${callName}Request>`;
+}
+
+/** Ends a live listing. Auctions use EndItem; fixed-price items use EndFixedPriceItem. */
+export async function endListing(
+  account: AccountRow,
+  itemId: string,
+  listingType: string | null,
+): Promise<TradingExchange> {
+  const callName = isAuctionListing(listingType) ? "EndItem" : "EndFixedPriceItem";
+  const body = lifecycleEnvelope(
+    callName,
+    itemId,
+    "\n  <EndingReason>NotAvailable</EndingReason>\n",
+  );
+  const response = await tradingCall(account, callName, body);
+  return { ...response, requestXml: body };
+}
+
+/** Relists an ended listing. eBay returns a new ItemID for the new listing. */
+export async function relistListing(
+  account: AccountRow,
+  itemId: string,
+  listingType: string | null,
+): Promise<TradingExchange> {
+  const callName = isAuctionListing(listingType) ? "RelistItem" : "RelistFixedPriceItem";
+  const body = lifecycleEnvelope(callName, itemId, "\n");
+  const response = await tradingCall(account, callName, body);
+  return { ...response, requestXml: body };
+}
+
 export async function getItem(
   account: AccountRow,
   itemId: string,

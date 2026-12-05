@@ -3,6 +3,7 @@ import type {
   AccountPolicies,
   AppConfig,
   AuthEvent,
+  ListingActionResult,
   ListingDetail,
   ListingSummary,
   ReviseResult,
@@ -86,8 +87,15 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ overrides }),
     }),
-  deleteListing: (id: string) =>
-    request<{ ok: boolean }>(`/api/listings/${id}`, { method: "DELETE" }),
+  deactivateListing: (id: string) =>
+    request<ListingActionResult>(`/api/listings/${id}/deactivate`, { method: "POST" }),
+  activateListing: (id: string) =>
+    request<ListingActionResult>(`/api/listings/${id}/activate`, { method: "POST" }),
+  deleteListing: (id: string, endOnEbay = true) =>
+    request<{ ok: boolean; ended: boolean }>(
+      `/api/listings/${id}?endOnEbay=${endOnEbay ? "true" : "false"}`,
+      { method: "DELETE" },
+    ),
 
   transfers: () => request<Transfer[]>("/api/transfers"),
   verify: (body: TransferRequest) =>

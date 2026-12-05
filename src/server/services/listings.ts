@@ -164,6 +164,10 @@ export function getListingDetail(id: string): ListingDetail {
   return rowToDetail(getListingRow(id));
 }
 
+export function markListingEnded(id: string): void {
+  run("UPDATE listings SET status = 'ended', updated_at = ? WHERE id = ?", Date.now(), id);
+}
+
 export function deleteListing(id: string): void {
   getListingRow(id);
   run("DELETE FROM listings WHERE id = ?", id);

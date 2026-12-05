@@ -16,11 +16,15 @@ import {
   logAuthEvent,
 } from "./services/authLog.ts";
 import {
-  deleteListing,
   getListingDetail,
   listListings,
   syncAccount,
 } from "./services/listings.ts";
+import {
+  activateListing,
+  deactivateListing,
+  removeListing,
+} from "./services/lifecycle.ts";
 import { getTransfer, listTransfers, runTransfer } from "./services/transfer.ts";
 import { reviseListing } from "./services/revise.ts";
 import { consumeOAuthState, peekOAuthState } from "./ebay/oauth.ts";
@@ -203,10 +207,28 @@ api.get("/listings/:id", (req, res) => {
   res.json(getListingDetail(req.params.id as string));
 });
 
-api.delete("/listings/:id", (req, res) => {
-  deleteListing(req.params.id as string);
-  res.json({ ok: true });
-});
+api.post(
+  "/listings/:id/deactivate",
+  wrap(async (req, res) => {
+    res.json(await deactivateListing(req.params.id as string));
+  }),
+);
+
+api.post(
+  "/listings/:id/activate",
+  wrap(async (req, res) => {
+    res.json(await activateListing(req.params.id as string));
+  }),
+);
+
+api.delete(
+  "/listings/:id",
+  wrap(async (req, res) => {
+    // End live listings on eBay before dropping them locally unless told not to.
+    const endOnEbay = req.query.endOnEbay !== "false";
+    res.json(await removeListing(req.params.id as string, endOnEbay));
+  }),
+);
 
 const overridesSchema = z.object({
   title: z.string().min(1).max(80).optional(),
@@ -224,6 +246,7 @@ const transferSchema = z.object({
   targetAccountId: z.string().min(1),
   overrides: overridesSchema.optional(),
   imageMode: z.enum(["reuse", "rehost"]).optional(),
+  endSource: z.boolean().optional(),
 });
 
 const reviseSchema = z.object({

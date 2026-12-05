@@ -111,6 +111,8 @@ export interface TransferRequest {
   targetAccountId: string;
   overrides?: TransferOverrides;
   imageMode?: ImageMode;
+  /** End the source listing on eBay after the copy is created. Defaults to true. */
+  endSource?: boolean;
 }
 
 export interface AppConfig {
@@ -156,5 +158,17 @@ export interface ReviseResult {
   requestXml: string;
   responseXml: string;
   /** The locally stored listing after the change was applied. */
+  listing: ListingDetail;
+}
+
+/** Result of ending, relisting, or otherwise changing a listing's lifecycle. */
+export interface ListingActionResult {
+  ack: string;
+  success: boolean;
+  errors: { code: string; message: string; severity: string }[];
+  warnings: string[];
+  requestXml: string;
+  responseXml: string;
+  /** The locally stored listing after the change. Relisting returns the new item. */
   listing: ListingDetail;
 }

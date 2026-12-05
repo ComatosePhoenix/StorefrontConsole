@@ -8,6 +8,7 @@ import {
 } from "../model.ts";
 import { randomId } from "../crypto.ts";
 import { getAccountRow } from "./accounts.ts";
+import { endSourceAfterTransfer } from "./lifecycle.ts";
 import { getListingRow, listingId, upsertListing } from "./listings.ts";
 import { missingPolicyKinds, resolvePolicies } from "./policies.ts";
 import { buildFixedPriceXml } from "../ebay/mapping.ts";
@@ -126,6 +127,18 @@ export async function runTransfer(
   let newItemId: string | null = null;
   if (mode === "create" && success) {
     newItemId = textOf(response.node.ItemID).trim() || null;
+  }
+
+  // A transfer moves the listing: once the copy exists, end the original so the
+  // same item is not live in two storefronts. A failed end is a warning, not a
+  // failed transfer, because the target listing was created successfully.
+  if (mode === "create" && success && newItemId && request.endSource !== false) {
+    const outcome = await endSourceAfterTransfer(source, listing);
+    if (!outcome.ok) {
+      warnings.push(
+        `Created on the target, but the source listing was not ended: ${outcome.message}`,
+      );
+    }
   }
 
   run(

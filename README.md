@@ -5,11 +5,11 @@ It downloads active listings into a local SQLite database, lets you edit them, a
 creates copies on a **different** account — which is the only way eBay supports moving
 a listing between storefronts.
 
-> **Status: v0.2 — transfer + in-place editing.**
+> **Status: v0.3 — moves, lifecycle, and in-place editing.**
 > Working: OAuth, listing download, local edit, push edits back to the same account
-> (`ReviseFixedPriceItem`), verify, create-on-target, transfer history.
-> Not built yet: ending live listings, bulk actions, scheduled sync, orders, and a
-> category picker.
+> (`ReviseFixedPriceItem`), verify, create-on-target, automatic source end on transfer,
+> activate/deactivate/delete, transfer history.
+> Not built yet: bulk actions, scheduled sync, orders, and a category picker.
 
 ---
 
@@ -24,10 +24,12 @@ a listing between storefronts.
 | Edit before copying | Title, description, price, quantity, category, SKU, dispatch time |
 | Push edits to the same account | `ReviseFixedPriceItem` (fixed-price listings) |
 | Validate before creating | `VerifyAddFixedPriceItem` (creates nothing) |
-| Copy A → B | `AddFixedPriceItem` on the target account |
+| Move A → B | `AddFixedPriceItem` on the target, then `EndFixedPriceItem` on the source |
+| Activate / deactivate | `RelistFixedPriceItem` / `EndFixedPriceItem` from the listing drawer |
+| Delete a listing | Ends it on eBay first when it is still live, then removes the local row |
 | Handle business policies | Fetches policies from the Account API, applies `SellerProfiles` |
 | Handle images | Reuse eBay-hosted URLs, or re-upload via the Commerce Media API |
-| Audit every change | Request/response XML saved in `transfers` and `revisions` |
+| Audit transfers and revisions | Request/response XML saved in `transfers` and `revisions` |
 
 ### Why Trading API instead of Inventory API?
 
@@ -190,13 +192,29 @@ GetItem ──────────┘                                  │  
 4. **Verify** calls eBay's validation endpoint. Nothing is created; errors and warnings
    are shown with the raw XML.
 5. **Create on target** repeats the request as a real `AddFixedPriceItem`.
-6. The new item id is stored and mirrored into the target account's local listing table.
-7. From then on, a normal sync of the target account will keep it up to date.
+6. Once the target item id is returned, the app ends the source listing with
+   `EndFixedPriceItem` so a move does not leave the item live in both stores. Uncheck
+   **End the original listing on eBay after the copy is created** to copy without ending.
+7. The new item id is stored and mirrored into the target account's local listing table.
+   If ending the source fails, the transfer still succeeds and the warning is shown and
+   stored with the transfer.
+8. From then on, a normal sync of the target account will keep it up to date.
+
+### Activate, deactivate, and delete
+
+Open a listing and use **Listing controls**:
+
+- **Deactivate on eBay** ends the live listing but keeps the local record as `ended`.
+- **Activate (relist)** calls `RelistFixedPriceItem`; eBay issues a new item id, so the
+  old local row is marked `ended` and a new `active` row is stored under the new id.
+- **Delete** ends a live listing first (unless you choose otherwise through the API), then
+  removes the local row. eBay keeps its own ended-listing history; this app cannot erase it.
 
 ### Things that will bite you
 
-- **eBay has no cross-account move API.** Copying creates a brand-new listing with a new
-  item id. The source listing is not touched.
+- **eBay has no cross-account move API.** A move is create-then-end: the target gets a
+  brand-new listing with a new item id, then the source is ended. If the end fails, the
+  copy still exists and the warning tells you to end the source manually.
 - **Revisions only work on fixed-price listings** and only change the fields the app
   sends. Auction listings need a different call and are rejected by this screen.
 - **Duplicate content**: do not list the same physical item on two storefronts unless you
@@ -255,6 +273,7 @@ src/
       policies.ts            business-policy resolution helpers
       transfer.ts            verify/create orchestration + audit
       revise.ts              push edits to the listing's own account
+      lifecycle.ts           end/relist/delete + source end on transfer
   client/
     App.tsx                  shell and navigation
     pages/                   accounts, listings, drawer, transfers
@@ -289,7 +308,7 @@ scripts/selftest.ts          offline parser/builder assertions
 
 1. **Scheduled sync** — background refresh on an interval with rate-limit awareness.
 2. **Bulk transfer** — select many listings, queue them, show per-item results.
-3. **End listings on target** — `EndFixedPriceItem`, plus a revisions/history view.
+3. **Bulk lifecycle** — end, relist, or delete many listings with per-item results.
 4. **Inventory API adapter** — for accounts fully migrated to SKU-based inventory.
 5. **Category + item specifics picker** — Taxonomy API `getCategorySuggestions` and
    `getItemAspectsForCategory` (the old `GetCategories` call is gone).

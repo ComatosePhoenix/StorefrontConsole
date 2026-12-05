@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import type {
   Account,
   ImageMode,
+  ListingActionResult,
   ListingDetail,
   ReviseResult,
   TransferRequest,
@@ -47,11 +48,20 @@ export default function ListingDetailDrawer({
   );
   const [targetId, setTargetId] = useState(targets[0]?.id ?? "");
   const [imageMode, setImageMode] = useState<ImageMode>("reuse");
+  const [endSource, setEndSource] = useState(true);
   const [busy, setBusy] = useState<"verify" | "create" | "revise" | null>(null);
+  const [lifecycleBusy, setLifecycleBusy] = useState<
+    "activate" | "deactivate" | "delete" | null
+  >(null);
   const [result, setResult] = useState<TransferResult | null>(null);
   const [reviseResult, setReviseResult] = useState<ReviseResult | null>(null);
+  const [listingResult, setListingResult] = useState<ListingActionResult | null>(null);
+  // Tracks the listing after end/relist/delete, since the parent's selected copy
+  // is not updated by those actions.
+  const [current, setCurrent] = useState<ListingDetail>(detail);
 
   const target = accounts.find((account) => account.id === targetId);
+  const working = busy !== null || lifecycleBusy !== null;
 
   function body(): TransferRequest {
     const priceNumber = Number(price);
@@ -59,9 +69,10 @@ export default function ListingDetailDrawer({
     const dispatchNumber = dispatch.trim() ? Number(dispatch) : undefined;
 
     return {
-      sourceListingId: detail.id,
+      sourceListingId: current.id,
       targetAccountId: targetId,
       imageMode,
+      endSource,
       overrides: {
         title: title.trim() || undefined,
         description,
@@ -85,7 +96,7 @@ export default function ListingDetailDrawer({
     const label = sourceAccount?.username ?? "this account";
     if (
       !window.confirm(
-        `Push these edits to eBay on ${label}? This changes the live listing (item ${detail.ebayItemId ?? "?"}).`,
+        `Push these edits to eBay on ${label}? This changes the live listing (item ${current.ebayItemId ?? "?"}).`,
       )
     ) {
       return;
@@ -94,13 +105,14 @@ export default function ListingDetailDrawer({
     setBusy("revise");
     setReviseResult(null);
     try {
-      const response = await api.reviseListing(detail.id, body().overrides ?? {});
+      const response = await api.reviseListing(current.id, body().overrides ?? {});
       setReviseResult(response);
 
       if (response.success) {
+        setCurrent(response.listing);
         notify({
           kind: "success",
-          text: `eBay applied the changes to item ${detail.ebayItemId ?? "?"}.`,
+          text: `eBay applied the changes to item ${response.listing.ebayItemId ?? "?"}.`,
         });
         await onChanged();
       } else {
@@ -132,14 +144,30 @@ export default function ListingDetailDrawer({
       setResult(response);
 
       if (response.success) {
+        const endWarning = response.warnings.find((warning) =>
+          warning.includes("source listing was not ended"),
+        );
+        const targetName = target?.username ?? "target";
+        const summary =
+          mode === "verify"
+            ? "eBay accepted the listing (not created yet)."
+            : endSource && !endWarning
+              ? `Moved to ${targetName} as item ${response.transfer.newItemId ?? "?"}.`
+              : endSource
+                ? `Created on ${targetName} as item ${response.transfer.newItemId ?? "?"}.`
+                : `Copied to ${targetName} as item ${response.transfer.newItemId ?? "?"}.`;
         notify({
-          kind: "success",
-          text:
-            mode === "verify"
-              ? "eBay accepted the listing (not created yet)."
-              : `Created on ${target?.username ?? "target"} as item ${response.transfer.newItemId ?? "?"}.`,
+          kind: endWarning ? "warn" : "success",
+          text: summary + (endWarning ? ` ${endWarning}` : ""),
         });
-        if (mode === "create") await onChanged();
+        if (mode === "create") {
+          await onChanged();
+          try {
+            setCurrent(await api.listing(current.id));
+          } catch {
+            // The source record stays as-is if it cannot be refreshed.
+          }
+        }
       } else {
         notify({
           kind: "error",
@@ -153,15 +181,112 @@ export default function ListingDetailDrawer({
     }
   }
 
+  async function deactivate() {
+    const label = sourceAccount?.username ?? "this account";
+    if (
+      !window.confirm(
+        `End item ${current.ebayItemId ?? "?"} on ${label}? Buyers will no longer see it, but the record stays here as ended.`,
+      )
+    ) {
+      return;
+    }
+
+    setLifecycleBusy("deactivate");
+    setListingResult(null);
+    try {
+      const response = await api.deactivateListing(current.id);
+      setListingResult(response);
+      setCurrent(response.listing);
+
+      if (response.success) {
+        notify({
+          kind: "success",
+          text: `Ended item ${response.listing.ebayItemId ?? "?"} on eBay.`,
+        });
+        await onChanged();
+      } else {
+        notify({
+          kind: "error",
+          text: response.errors[0]?.message ?? "eBay rejected the request.",
+        });
+      }
+    } catch (err) {
+      notify({ kind: "error", text: (err as Error).message });
+    } finally {
+      setLifecycleBusy(null);
+    }
+  }
+
+  async function activate() {
+    const label = sourceAccount?.username ?? "this account";
+    if (
+      !window.confirm(
+        `Relist item ${current.ebayItemId ?? "?"} on ${label}? eBay creates a new item id and the old entry is marked ended here.`,
+      )
+    ) {
+      return;
+    }
+
+    setLifecycleBusy("activate");
+    setListingResult(null);
+    try {
+      const response = await api.activateListing(current.id);
+      setListingResult(response);
+      setCurrent(response.listing);
+
+      if (response.success) {
+        notify({
+          kind: "success",
+          text: `Relisted as item ${response.listing.ebayItemId ?? "?"}.`,
+        });
+        await onChanged();
+      } else {
+        notify({
+          kind: "error",
+          text: response.errors[0]?.message ?? "eBay rejected the relist.",
+        });
+      }
+    } catch (err) {
+      notify({ kind: "error", text: (err as Error).message });
+    } finally {
+      setLifecycleBusy(null);
+    }
+  }
+
+  async function remove() {
+    const isActive = current.status === "active";
+    const prompt = isActive
+      ? `End item ${current.ebayItemId ?? "?"} on eBay and remove it from Storefront Console? eBay keeps its own ended-listing history.`
+      : "Remove this ended listing from Storefront Console? This does not change anything on eBay.";
+    if (!window.confirm(prompt)) return;
+
+    setLifecycleBusy("delete");
+    try {
+      await api.deleteListing(current.id, isActive);
+      notify({
+        kind: "success",
+        text: isActive
+          ? "Listing ended on eBay and removed from Storefront Console."
+          : "Listing removed from Storefront Console.",
+      });
+      await onChanged();
+      onClose();
+    } catch (err) {
+      notify({ kind: "error", text: (err as Error).message });
+    } finally {
+      setLifecycleBusy(null);
+    }
+  }
+
   return (
     <div className="drawer-backdrop" onClick={onClose}>
       <aside className="drawer" onClick={(event) => event.stopPropagation()}>
         <header className="drawer-head">
           <div>
             <div className="muted small">
-              {sourceAccount?.username ?? detail.accountId} · {detail.ebayItemId ?? "local"}
+              {sourceAccount?.username ?? current.accountId} · {current.ebayItemId ?? "local"}
             </div>
-            <h2>{detail.title || "(untitled listing)"}</h2>
+            <h2>{current.title || "(untitled listing)"}</h2>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
             ×
@@ -170,23 +295,69 @@ export default function ListingDetailDrawer({
 
         <div className="drawer-body">
           <div className="chips">
-            <Badge tone={detail.status === "active" ? "good" : "neutral"}>{detail.status}</Badge>
-            <Badge tone="info">{formatMoney(detail.price, detail.currency)}</Badge>
-            <Badge tone="neutral">qty {detail.quantity}</Badge>
-            <Badge tone="neutral">sold {detail.quantitySold}</Badge>
-            {detail.conditionId ? <Badge tone="neutral">cond {detail.conditionId}</Badge> : null}
-            <Badge tone="neutral">synced {formatDate(detail.lastSyncedAt)}</Badge>
+            <Badge tone={current.status === "active" ? "good" : "neutral"}>{current.status}</Badge>
+            <Badge tone="info">{formatMoney(current.price, current.currency)}</Badge>
+            <Badge tone="neutral">qty {current.quantity}</Badge>
+            <Badge tone="neutral">sold {current.quantitySold}</Badge>
+            {current.conditionId ? <Badge tone="neutral">cond {current.conditionId}</Badge> : null}
+            <Badge tone="neutral">synced {formatDate(current.lastSyncedAt)}</Badge>
           </div>
 
-          {detail.pictures.length > 0 ? (
+          {current.pictures.length > 0 ? (
             <div className="picture-strip">
-              {detail.pictures.slice(0, 8).map((url) => (
+              {current.pictures.slice(0, 8).map((url) => (
                 <a key={url} href={url} target="_blank" rel="noreferrer">
                   <img src={url} alt="" loading="lazy" />
                 </a>
               ))}
             </div>
           ) : null}
+
+          <section className="section">
+            <h3>Listing controls</h3>
+            <p className="muted small">
+              Deactivate ends the live listing on eBay but keeps the record here as ended.
+              Activate relists it and gives it a new eBay item id. Delete removes it from
+              Storefront Console, ending it on eBay first when it is still live.
+            </p>
+            <div className="actions">
+              {current.status === "active" ? (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void deactivate()}
+                  disabled={working}
+                >
+                  {lifecycleBusy === "deactivate" ? "Ending…" : "Deactivate on eBay"}
+                </button>
+              ) : current.status === "ended" ? (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void activate()}
+                  disabled={working}
+                >
+                  {lifecycleBusy === "activate" ? "Relisting…" : "Activate (relist)"}
+                </button>
+              ) : (
+                <span className="muted small">Draft listings are not live on eBay yet.</span>
+              )}
+              <button
+                type="button"
+                className="btn danger"
+                onClick={() => void remove()}
+                disabled={working}
+              >
+                {lifecycleBusy === "delete"
+                  ? "Deleting…"
+                  : current.status === "active"
+                    ? "End & delete…"
+                    : "Delete…"}
+              </button>
+            </div>
+          </section>
+
+          {listingResult ? <ListingActionResultView result={listingResult} /> : null}
 
           <section className="section">
             <h3>Edit before transfer</h3>
@@ -263,7 +434,7 @@ export default function ListingDetailDrawer({
                 type="button"
                 className="btn"
                 onClick={() => void saveToEbay()}
-                disabled={busy !== null}
+                disabled={working}
               >
                 {busy === "revise" ? "Saving…" : "Push edits to eBay"}
               </button>
@@ -312,12 +483,22 @@ export default function ListingDetailDrawer({
                   </p>
                 ) : null}
 
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={endSource}
+                    onChange={(event) => setEndSource(event.target.checked)}
+                    disabled={working}
+                  />
+                  End the original listing on eBay after the copy is created
+                </label>
+
                 <div className="actions">
                   <button
                     type="button"
                     className="btn"
                     onClick={() => void run("verify")}
-                    disabled={busy !== null}
+                    disabled={working}
                   >
                     {busy === "verify" ? "Verifying…" : "Verify with eBay"}
                   </button>
@@ -325,14 +506,23 @@ export default function ListingDetailDrawer({
                     type="button"
                     className="btn primary"
                     onClick={() => void run("create")}
-                    disabled={busy !== null}
+                    disabled={working}
                   >
-                    {busy === "create" ? "Creating…" : "Create on target"}
+                    {busy === "create"
+                      ? endSource
+                        ? "Moving…"
+                        : "Creating…"
+                      : endSource
+                        ? "Move to target"
+                        : "Create copy on target"}
                   </button>
                 </div>
                 <p className="muted small">
                   Verify calls <code>VerifyAddFixedPriceItem</code> and creates nothing.
-                  Create calls <code>AddFixedPriceItem</code> on the selected account.
+                  Create calls <code>AddFixedPriceItem</code> on the selected account
+                  {endSource
+                    ? ` and then ends item ${current.ebayItemId ?? "?"} on ${sourceAccount?.username ?? "the source account"}.`
+                    : ", leaving the original listing live."}
                 </p>
               </>
             )}
@@ -366,6 +556,21 @@ function ReviseResultView({ result }: { result: ReviseResult }) {
       ack={result.ack}
       success={result.success}
       statusLabel={result.success ? "revised" : "failed"}
+      errors={result.errors}
+      warnings={result.warnings}
+      requestXml={result.requestXml}
+      responseXml={result.responseXml}
+    />
+  );
+}
+
+function ListingActionResultView({ result }: { result: ListingActionResult }) {
+  return (
+    <ResultBody
+      ack={result.ack}
+      success={result.success}
+      statusLabel={result.success ? `listing is ${result.listing.status}` : "failed"}
+      newItemId={result.listing.ebayItemId}
       errors={result.errors}
       warnings={result.warnings}
       requestXml={result.requestXml}
