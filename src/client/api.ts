@@ -3,6 +3,8 @@ import type {
   AccountPolicies,
   AppConfig,
   AuthEvent,
+  BulkTransferRequest,
+  BulkTransferResult,
   DraftInput,
   DraftUpdate,
   ListingActionResult,
@@ -125,6 +127,11 @@ export const api = {
     }),
   createTransfer: (body: TransferRequest) =>
     request<TransferResult>("/api/transfers/create", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  bulkTransfer: (body: BulkTransferRequest) =>
+    request<BulkTransferResult>("/api/transfers/bulk", {
       method: "POST",
       body: JSON.stringify(body),
     }),

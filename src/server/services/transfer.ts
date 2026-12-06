@@ -22,6 +22,9 @@ import {
 import { textOf } from "../ebay/xml.ts";
 import { httpError } from "../http.ts";
 import type {
+  BulkTransferItemResult,
+  BulkTransferRequest,
+  BulkTransferResult,
   ImageMode,
   Transfer,
   TransferRequest,
@@ -195,6 +198,112 @@ export async function runTransfer(
     warnings,
     requestXml: xml,
     responseXml: response.xml,
+  };
+}
+
+const BULK_LIMIT = 50;
+
+/**
+ * Moves several listings into one target account, one at a time. Each listing
+ * uses the same create-then-end path as a single transfer, so one failure does
+ * not stop the rest of the batch.
+ */
+export async function bulkTransfer(
+  request: BulkTransferRequest,
+): Promise<BulkTransferResult> {
+  const ids = [...new Set(request.sourceListingIds)];
+  if (ids.length === 0) {
+    throw httpError(400, "Select at least one listing to move.");
+  }
+  if (ids.length > BULK_LIMIT) {
+    throw httpError(400, `Move at most ${BULK_LIMIT} listings at a time.`);
+  }
+
+  const target = getAccountRow(request.targetAccountId);
+  const { businessPolicies, policyIds } = resolvePolicies(target);
+  if (businessPolicies) {
+    const missing = missingPolicyKinds(policyIds);
+    if (missing.length > 0) {
+      throw httpError(
+        400,
+        `Target account uses business policies but is missing: ${missing.join(", ")}. Fetch policies on the Accounts page and choose defaults.`,
+      );
+    }
+  }
+
+  const results: BulkTransferItemResult[] = [];
+
+  // Sequential on purpose: keeps eBay rate limits and source-end order predictable.
+  for (const id of ids) {
+    let listing: ListingRow | null = null;
+    try {
+      listing = getListingRow(id);
+
+      if (!listing.ebay_item_id) {
+        throw httpError(
+          409,
+          "Only live eBay listings can be moved. Publish or sync this listing first.",
+        );
+      }
+      if (listing.status !== "active") {
+        throw httpError(409, `Only active listings can be moved (this one is ${listing.status}).`);
+      }
+      if (listing.account_id === target.id) {
+        throw httpError(409, "This listing is already on the target account.");
+      }
+      if (listing.listing_type && listing.listing_type !== "FixedPriceItem") {
+        throw httpError(409, "Only fixed-price listings can be moved.");
+      }
+
+      const result = await runTransfer(
+        {
+          sourceListingId: id,
+          targetAccountId: target.id,
+          imageMode: request.imageMode,
+          endSource: request.endSource,
+        },
+        "create",
+      );
+
+      const failure = result.success
+        ? null
+        : result.errors.map((error) => error.message).filter(Boolean).join("; ") ||
+          "eBay did not create the listing.";
+
+      results.push({
+        listingId: id,
+        sourceAccountId: listing.account_id,
+        title: listing.title || listing.ebay_item_id || id,
+        status: result.success ? "created" : "failed",
+        newItemId: result.transfer.newItemId,
+        transferId: result.transfer.id,
+        error: failure,
+        warnings: result.warnings,
+      });
+    } catch (err) {
+      results.push({
+        listingId: id,
+        sourceAccountId: listing?.account_id ?? "",
+        title: listing?.title || listing?.ebay_item_id || id,
+        status: "failed",
+        newItemId: null,
+        transferId: null,
+        error: (err as Error).message,
+        warnings: [],
+      });
+    }
+  }
+
+  const succeeded = results.filter((result) => result.status === "created").length;
+
+  return {
+    targetAccountId: target.id,
+    targetAccountName: target.username,
+    endSource: request.endSource !== false,
+    total: results.length,
+    succeeded,
+    failed: results.length - succeeded,
+    results,
   };
 }
 

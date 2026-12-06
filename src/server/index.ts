@@ -81,7 +81,7 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   res.status(500).json({ error: (err as Error)?.message ?? "Internal server error" });
 });
 
-app.listen(env.port, "127.0.0.1", () => {
+const server = app.listen(env.port, "127.0.0.1", () => {
   console.log("");
   console.log("  Storefront Console");
   console.log("  ------------------");
@@ -93,3 +93,7 @@ app.listen(env.port, "127.0.0.1", () => {
   console.log(`  Scopes   ${effectiveScopes().join(" ")}`);
   console.log("");
 });
+
+// A bulk move can run for several minutes because it creates and ends each
+// listing one at a time. Keep Node from aborting that long-running request.
+server.requestTimeout = 15 * 60_000;

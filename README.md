@@ -5,11 +5,12 @@ It downloads active listings into a local SQLite database, lets you edit them, a
 creates copies on a **different** account — which is the only way eBay supports moving
 a listing between storefronts.
 
-> **Status: v0.4 — moves, lifecycle, in-place editing, and local drafts.**
+> **Status: v0.5 — moves, bulk moves, lifecycle, in-place editing, and local drafts.**
 > Working: OAuth, listing download, local edit, push edits back to the same account
 > (`ReviseFixedPriceItem`), verify, create-on-target, automatic source end on transfer,
-> activate/deactivate/delete, local draft listings, draft publishing, transfer history.
-> Not built yet: bulk actions, scheduled sync, orders, and a category picker.
+> bulk moves, activate/deactivate/delete, local draft listings, draft publishing,
+> transfer history.
+> Not built yet: scheduled sync, orders, and a category picker.
 
 ---
 
@@ -27,6 +28,7 @@ a listing between storefronts.
 | Push edits to the same account | `ReviseFixedPriceItem` (fixed-price listings) |
 | Validate before creating | `VerifyAddFixedPriceItem` (creates nothing) |
 | Move A → B | `AddFixedPriceItem` on the target, then `EndFixedPriceItem` on the source |
+| Bulk move | Select many listings, choose one target, and run the same create-then-end path per item |
 | Activate / deactivate | `RelistFixedPriceItem` / `EndFixedPriceItem` from the listing drawer |
 | Delete a listing | Ends it on eBay first when it is still live, then removes the local row |
 | Handle business policies | Fetches policies from the Account API, applies `SellerProfiles` |
@@ -191,6 +193,31 @@ GetItem ──────────┘                                  │  
    stored with the transfer.
 8. From then on, a normal sync of the target account will keep it up to date.
 
+### Bulk moves
+
+The listings table supports multi-select for moving a group in one action:
+
+1. Tick the checkbox on each active listing you want to move. The header checkbox selects
+   every active listing currently shown. Drafts and ended listings cannot be selected.
+2. A bulk bar appears with **Move to** (accounts in the same eBay environment that are not
+   one of the selected source accounts) and **End originals on eBay** (on by default).
+3. Choose a target and press **Move N listings**. Confirm the prompt.
+
+Each selected listing goes through the same create-then-end path as a single move. The app
+processes them **one at a time** to keep rate limits and source-ending order predictable, so
+a batch can take a while. One failure never stops the rest of the batch. When it finishes,
+a results panel lists every item with either its new eBay item id or the exact error.
+
+Bulk rules:
+
+- Only **active fixed-price listings** with an eBay item id are eligible.
+- All selected listings should be in **one eBay environment**; the bulk bar only offers
+  targets in that same environment. If a different environment is submitted directly, those
+  items fail individually without blocking the rest.
+- A listing already on the target account is reported as a failed item.
+- The batch limit is **50 listings per action**. Run another batch for more.
+- Every successful item still writes its own row to the transfer history.
+
 ### Activate, deactivate, and delete
 
 Open a listing and use **Listing controls**:
@@ -284,7 +311,7 @@ src/
       accounts.ts            connect, tokens, business policies
       listings.ts            sync and local queries
       policies.ts            business-policy resolution helpers
-      transfer.ts            verify/create orchestration + audit
+      transfer.ts            verify/create/bulk orchestration + audit
       revise.ts              push edits to the listing's own account
       lifecycle.ts           end/relist/delete + source end on transfer
       drafts.ts              local draft create/edit/duplicate/publish
@@ -310,6 +337,7 @@ scripts/selftest.ts          offline parser/builder assertions
 | Connection returns to the wrong address | The browser returns to the origin the connection started from. Use the app at the same host you opened, or set `APP_URL` to the UI you actually use. |
 | `no password and no token` | The Trading call did not receive a user token — usually a missing/expired token or missing base scope. Reconnect the account. |
 | Business policy error on create | Enable business policies for the target account, fetch policies, choose all three defaults. |
+| One item in a bulk move failed | The results panel shows the per-item reason. Common causes: the listing is a draft/ended, it is an auction, it is already on the target, or the target uses business policies without defaults. The rest of the batch still runs. |
 | `21919100` / category error | Category id belongs to another marketplace. Change it on the listing. |
 | Price/currency error | Source and target marketplaces use different currencies. Convert the price. |
 | Image error | Switch image mode to “Re-upload via Media API”. |
@@ -321,8 +349,8 @@ scripts/selftest.ts          offline parser/builder assertions
 ## Roadmap
 
 1. **Scheduled sync** — background refresh on an interval with rate-limit awareness.
-2. **Bulk transfer** — select many listings, queue them, show per-item results.
-3. **Bulk lifecycle** — end, relist, or delete many listings with per-item results.
+2. **Bulk lifecycle** — end, relist, or delete many listings with per-item results.
+3. **Bulk draft edits** — change price, quantity, or category across a selection.
 4. **Inventory API adapter** — for accounts fully migrated to SKU-based inventory.
 5. **Category + item specifics picker** — Taxonomy API `getCategorySuggestions` and
    `getItemAspectsForCategory` (the old `GetCategories` call is gone).

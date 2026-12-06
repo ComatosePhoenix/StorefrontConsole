@@ -147,6 +147,35 @@ export interface TransferRequest {
   endSource?: boolean;
 }
 
+export interface BulkTransferRequest {
+  sourceListingIds: string[];
+  targetAccountId: string;
+  imageMode?: ImageMode;
+  /** End each source listing on eBay after its copy is created. Defaults to true. */
+  endSource?: boolean;
+}
+
+export interface BulkTransferItemResult {
+  listingId: string;
+  sourceAccountId: string;
+  title: string;
+  status: "created" | "failed";
+  newItemId: string | null;
+  transferId: string | null;
+  error: string | null;
+  warnings: string[];
+}
+
+export interface BulkTransferResult {
+  targetAccountId: string;
+  targetAccountName: string | null;
+  endSource: boolean;
+  total: number;
+  succeeded: number;
+  failed: number;
+  results: BulkTransferItemResult[];
+}
+
 export interface AppConfig {
   environment: Environment;
   configured: boolean;

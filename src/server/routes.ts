@@ -31,12 +31,13 @@ import {
   deactivateListing,
   removeListing,
 } from "./services/lifecycle.ts";
-import { getTransfer, listTransfers, runTransfer } from "./services/transfer.ts";
+import { getTransfer, listTransfers, runTransfer, bulkTransfer } from "./services/transfer.ts";
 import { reviseListing } from "./services/revise.ts";
 import { consumeOAuthState, peekOAuthState } from "./ebay/oauth.ts";
 import { httpError } from "./http.ts";
 import type {
   AppConfig,
+  BulkTransferRequest,
   SyncResult,
   TransferRequest,
 } from "../shared/types.ts";
@@ -260,6 +261,13 @@ const transferSchema = z.object({
   endSource: z.boolean().optional(),
 });
 
+const bulkTransferSchema = z.object({
+  sourceListingIds: z.array(z.string().min(1)).min(1).max(50),
+  targetAccountId: z.string().min(1),
+  imageMode: z.enum(["reuse", "rehost"]).optional(),
+  endSource: z.boolean().optional(),
+});
+
 const reviseSchema = z.object({
   overrides: overridesSchema.optional(),
 });
@@ -350,6 +358,14 @@ api.post(
   wrap(async (req, res) => {
     const body = transferSchema.parse(req.body) as TransferRequest;
     res.json(await runTransfer(body, "create"));
+  }),
+);
+
+api.post(
+  "/transfers/bulk",
+  wrap(async (req, res) => {
+    const body = bulkTransferSchema.parse(req.body) as BulkTransferRequest;
+    res.json(await bulkTransfer(body));
   }),
 );
 
