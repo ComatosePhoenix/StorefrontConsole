@@ -186,6 +186,20 @@ export interface AppConfig {
   appUrl: string;
 }
 
+export type TunnelState = "stopped" | "starting" | "running" | "error";
+
+export interface TunnelStatus {
+  state: TunnelState;
+  /** Whether the bundled/system cloudflared helper could be found. */
+  available: boolean;
+  url: string | null;
+  callbackUrl: string | null;
+  startedAt: number | null;
+  error: string | null;
+  /** Recent cloudflared output, for diagnosing a tunnel that will not start. */
+  log: string[];
+}
+
 export interface AuthEvent {
   id: string;
   kind: string;

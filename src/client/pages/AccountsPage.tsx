@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Account, AppConfig, AuthEvent, PolicySummary } from "../../shared/types.ts";
+import type {
+  Account,
+  AppConfig,
+  AuthEvent,
+  PolicySummary,
+  TunnelStatus,
+} from "../../shared/types.ts";
 import { api } from "../api.ts";
 import { Badge, EmptyState, formatDate } from "../components/ui.tsx";
 
@@ -21,6 +27,62 @@ export default function AccountsPage({
   const [busy, setBusy] = useState<string | null>(null);
   const [waiting, setWaiting] = useState(false);
   const knownIds = useRef<Set<string>>(new Set());
+  const [tunnel, setTunnel] = useState<TunnelStatus | null>(null);
+  const [tunnelBusy, setTunnelBusy] = useState(false);
+
+  const loadTunnel = useCallback(async () => {
+    try {
+      setTunnel(await api.tunnel());
+    } catch {
+      // The server may be restarting; keep the last known state.
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadTunnel();
+  }, [loadTunnel]);
+
+  const tunnelState = tunnel?.state;
+
+  // Poll quickly while the URL is being published, then slowly to notice a
+  // tunnel that Cloudflare has torn down.
+  useEffect(() => {
+    if (tunnelState !== "starting" && tunnelState !== "running") return;
+    const interval = window.setInterval(
+      () => void loadTunnel(),
+      tunnelState === "starting" ? 1500 : 8000,
+    );
+    return () => window.clearInterval(interval);
+  }, [tunnelState, loadTunnel]);
+
+  async function startTunnel() {
+    setTunnelBusy(true);
+    try {
+      setTunnel(await api.startTunnel());
+      notify({ kind: "info", text: "Starting the sign-in tunnel. This can take a few seconds." });
+    } catch (err) {
+      notify({ kind: "error", text: (err as Error).message });
+      await loadTunnel();
+    } finally {
+      setTunnelBusy(false);
+    }
+  }
+
+  async function stopTunnel() {
+    setTunnelBusy(true);
+    try {
+      setTunnel(await api.stopTunnel());
+      notify({ kind: "info", text: "Sign-in tunnel stopped." });
+    } catch (err) {
+      notify({ kind: "error", text: (err as Error).message });
+    } finally {
+      setTunnelBusy(false);
+    }
+  }
+
+  const tunnelUrl = tunnel?.state === "running" ? tunnel.url : null;
+  const callbackBase = tunnelUrl ?? config?.publicBaseUrl ?? null;
+  const callbackIsHttps = Boolean(callbackBase && callbackBase.startsWith("https://"));
 
   // While an authorization is in flight in another tab, poll for the new account.
   useEffect(() => {
@@ -88,6 +150,15 @@ export default function AccountsPage({
 
   return (
     <div className="stack">
+      <SignInTunnel
+        tunnel={tunnel}
+        config={config}
+        busy={tunnelBusy}
+        onStart={startTunnel}
+        onStop={stopTunnel}
+        onRetry={loadTunnel}
+      />
+
       <section className="panel connect-panel">
         <div>
           <h2>Connect an eBay seller</h2>
@@ -96,7 +167,7 @@ export default function AccountsPage({
             access. Tokens are stored encrypted on this machine.
           </p>
           <p className="muted small">
-            Callback URL: <code>{config?.publicBaseUrl ?? "…"}/api/auth/callback</code> ·
+            Callback URL: <code>{callbackBase ?? "…"}/api/auth/callback</code> ·
             RuName: <code>{config?.ruName ?? "—"}</code> · Scopes:{" "}
             {config?.scopes.length ?? 0}
           </p>
@@ -107,13 +178,11 @@ export default function AccountsPage({
             matches the callback URL above — update it in the developer portal and
             try again.
           </p>
-          {config && !config.publicBaseUrl.startsWith("https://") ? (
+          {!callbackIsHttps ? (
             <p className="text-warn small">
-              eBay requires an HTTPS callback. When you are ready to connect, expose this
-              server with a tunnel (for example{" "}
-              <code>cloudflared tunnel --url http://localhost:5174</code>), set{" "}
-              <code>PUBLIC_BASE_URL</code> to the tunnel URL, and register{" "}
-              <code>&lt;tunnel&gt;/api/auth/callback</code> as the RuName Auth Accepted URL.
+              eBay requires an HTTPS callback. Start the sign-in tunnel above, then
+              set the RuName Auth Accepted URL to the callback shown there. You can
+              stop the tunnel once your accounts are connected.
             </p>
           ) : null}
         </div>
@@ -122,7 +191,16 @@ export default function AccountsPage({
             type="button"
             className="btn primary"
             onClick={connect}
-            disabled={!config?.configured || busy === "connect" || waiting}
+            disabled={
+              !config?.configured || !callbackIsHttps || busy === "connect" || waiting
+            }
+            title={
+              !config?.configured
+                ? "Add your eBay keys to .env first"
+                : !callbackIsHttps
+                  ? "Start the sign-in tunnel to get an HTTPS callback"
+                  : undefined
+            }
           >
             {busy === "connect" ? "Opening eBay…" : waiting ? "Waiting for eBay…" : "Connect account"}
           </button>
@@ -164,6 +242,155 @@ export default function AccountsPage({
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+function SignInTunnel({
+  tunnel,
+  config,
+  busy,
+  onStart,
+  onStop,
+  onRetry,
+}: {
+  tunnel: TunnelStatus | null;
+  config: AppConfig | null;
+  busy: boolean;
+  onStart: () => Promise<void>;
+  onStop: () => Promise<void>;
+  onRetry: () => Promise<void>;
+}) {
+  const state = tunnel?.state ?? "stopped";
+  const running = state === "running" && Boolean(tunnel?.url);
+  const starting = state === "starting";
+  const errored = state === "error";
+  const available = tunnel?.available ?? true;
+
+  const tone = running ? "good" : starting ? "warn" : errored ? "bad" : "neutral";
+
+  return (
+    <section className={`panel tunnel-panel${running ? " is-running" : ""}`}>
+      <div className="tunnel-head">
+        <div>
+          <h2>
+            Sign-in tunnel <Badge tone={tone}>{running ? "active" : state}</Badge>
+          </h2>
+          <p className="muted">
+            eBay only accepts an HTTPS callback. Start a temporary tunnel while you add
+            accounts, copy its callback into your RuName, then stop it when you are done.
+          </p>
+        </div>
+        <div className="connect-actions">
+          {running || starting ? (
+            <button type="button" className="btn" onClick={() => void onStop()} disabled={busy}>
+              {busy ? "Stopping…" : "Stop tunnel"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => void onStart()}
+              disabled={busy || !available || starting}
+              title={!available ? "The tunnel helper is not installed" : undefined}
+            >
+              {busy ? "Starting…" : errored ? "Start again" : "Start tunnel"}
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn ghost sm"
+            onClick={() => void onRetry()}
+            disabled={busy}
+          >
+            Refresh
+          </button>
+        </div>
+      </div>
+
+      {!available ? (
+        <div className="banner warn">
+          <span>
+            The tunnel helper is not installed. The packaged app includes it; in
+            development run <code>npm run tunnel:setup</code>.
+          </span>
+        </div>
+      ) : null}
+
+      {starting ? (
+        <div className="banner info">
+          <span>Contacting Cloudflare… the public URL appears here as soon as it is ready.</span>
+        </div>
+      ) : null}
+
+      {errored && tunnel?.error ? (
+        <div className="banner error">
+          <span>{tunnel.error}</span>
+        </div>
+      ) : null}
+
+      {running && tunnel?.url ? (
+        <div className="tunnel-body">
+          <CopyField label="Tunnel address" value={tunnel.url} />
+          <CopyField
+            label="RuName Auth Accepted URL"
+            value={tunnel.callbackUrl ?? `${tunnel.url}/api/auth/callback`}
+          />
+          <ol className="tunnel-steps">
+            <li>Open the eBay Developer Portal and edit your RuName.</li>
+            <li>
+              Set <strong>Auth Accepted URL</strong> to the callback URL above.
+            </li>
+            <li>
+              Return here and click <strong>Connect account</strong>.
+            </li>
+            <li>Stop the tunnel when you have finished adding accounts.</li>
+          </ol>
+          <p className="muted small">
+            This URL changes every time you start the tunnel. Only the eBay OAuth callback
+            is reachable through it; the rest of the app stays on this computer.
+          </p>
+          {config?.ruName ? (
+            <p className="muted small">
+              RuName: <code>{config.ruName}</code>
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
+      {tunnel && tunnel.log.length > 0 && !running ? (
+        <details className="tunnel-log">
+          <summary>Tunnel log</summary>
+          <pre className="code">{tunnel.log.join("\n")}</pre>
+        </details>
+      ) : null}
+    </section>
+  );
+}
+
+function CopyField({ label, value }: { label: string; value: string }) {
+  const [copied, setCopied] = useState(false);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      // Older browsers: show the text so the user can copy it manually.
+      window.prompt(`Copy ${label}`, value);
+    }
+  }
+
+  return (
+    <div className="copy-field">
+      <span className="copy-label">{label}</span>
+      <div className="copy-row">
+        <code>{value}</code>
+        <button type="button" className="btn ghost sm" onClick={() => void copy()}>
+          {copied ? "Copied" : "Copy"}
+        </button>
+      </div>
     </div>
   );
 }

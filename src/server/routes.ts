@@ -33,6 +33,12 @@ import {
 } from "./services/lifecycle.ts";
 import { getTransfer, listTransfers, runTransfer, bulkTransfer } from "./services/transfer.ts";
 import { reviseListing } from "./services/revise.ts";
+import {
+  currentPublicBaseUrl,
+  getTunnelStatus,
+  startTunnel,
+  stopTunnel,
+} from "./services/tunnel.ts";
 import { consumeOAuthState, peekOAuthState } from "./ebay/oauth.ts";
 import { httpError } from "./http.ts";
 import type {
@@ -61,11 +67,29 @@ api.get("/config", (_req, res) => {
     clientId: env.clientId ? env.clientId : null,
     ruName: env.ruName || null,
     scopes: effectiveScopes(),
-    publicBaseUrl: env.publicBaseUrl,
+    publicBaseUrl: currentPublicBaseUrl(),
     appUrl: env.appUrl,
   };
   res.json(config);
 });
+
+api.get("/tunnel", (_req, res) => {
+  res.json(getTunnelStatus());
+});
+
+api.post(
+  "/tunnel/start",
+  wrap(async (_req, res) => {
+    res.json(startTunnel());
+  }),
+);
+
+api.post(
+  "/tunnel/stop",
+  wrap(async (_req, res) => {
+    res.json(await stopTunnel());
+  }),
+);
 
 api.get("/accounts", (_req, res) => {
   res.json(listAccounts());
@@ -374,7 +398,7 @@ api.post(
  * /api/auth, show a page that explains the mismatch instead of a bare 404.
  */
 api.use("/auth", (req, res) => {
-  const expected = `${env.publicBaseUrl}/api/auth/callback`;
+  const expected = `${currentPublicBaseUrl()}/api/auth/callback`;
   logAuthEvent("error", "Unknown /api/auth path", { path: req.originalUrl, expected });
   res.status(404).type("html").send(`<!doctype html>
 <html><head><meta charset="utf-8"><title>Wrong eBay callback URL</title>

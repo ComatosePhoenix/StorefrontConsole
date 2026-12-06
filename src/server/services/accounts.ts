@@ -15,6 +15,7 @@ import {
 import { getUser } from "../ebay/trading.ts";
 import { accountApiBase } from "../ebay/endpoints.ts";
 import { httpError } from "../http.ts";
+import { currentPublicBaseUrl } from "./tunnel.ts";
 import { logAuthEvent } from "./authLog.ts";
 import type { Account, AccountPolicies, PolicySummary } from "../../shared/types.ts";
 
@@ -47,7 +48,7 @@ export function connectUrl(origin?: string | null): string {
   logAuthEvent("authorize", "Authorization URL created", {
     ruName: env.ruName,
     environment: env.environment,
-    callback: `${env.publicBaseUrl}/api/auth/callback`,
+    callback: `${currentPublicBaseUrl()}/api/auth/callback`,
     returnTo: returnTo ?? env.appUrl,
     scopes: effectiveScopes(),
   });

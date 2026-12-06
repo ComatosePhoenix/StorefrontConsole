@@ -16,6 +16,7 @@ import type {
   TransferOverrides,
   TransferRequest,
   TransferResult,
+  TunnelStatus,
 } from "../shared/types.ts";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -52,6 +53,9 @@ export const api = {
   config: () => request<AppConfig>("/api/config"),
   accounts: () => request<Account[]>("/api/accounts"),
   connect: () => request<{ url: string }>("/api/accounts/connect", { method: "POST" }),
+  tunnel: () => request<TunnelStatus>("/api/tunnel"),
+  startTunnel: () => request<TunnelStatus>("/api/tunnel/start", { method: "POST" }),
+  stopTunnel: () => request<TunnelStatus>("/api/tunnel/stop", { method: "POST" }),
   authEvents: () => request<AuthEvent[]>("/api/auth/events"),
   clearAuthEvents: () =>
     request<{ ok: boolean }>("/api/auth/events", { method: "DELETE" }),

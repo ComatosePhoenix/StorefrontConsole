@@ -34,13 +34,22 @@ a listing between storefronts.
 | Handle business policies | Fetches policies from the Account API, applies `SellerProfiles` |
 | Handle images | Reuse eBay-hosted URLs, or re-upload via the Commerce Media API |
 | Audit transfers and revisions | Request/response XML saved in `transfers` and `revisions` |
+| Run as one executable | `npm run build:standalone` embeds the server and UI in `StorefrontConsole.exe` |
 
 ---
 
 ## Requirements
 
+To **build or develop**:
+
 - Node.js **22.6+** (this project was scaffolded and tested on Node 26).
   Node's built-in TypeScript stripping runs the server with no build step.
+
+To **run the packaged executable**: no Node.js, npm, or separate web server.
+Give the user the `release` folder and a filled-in `.env`.
+
+Either way you need:
+
 - An eBay developer keyset (sandbox is fine to start).
 - A **sandbox test seller** to authorize against.
 
@@ -66,6 +75,79 @@ npm run build         # production client bundle into dist/
 npm start             # serve API + built client from one process
 npm run db:reset      # delete the local database
 ```
+
+---
+
+## Standalone executable (Windows)
+
+Build a single file that runs the API **and** serves the UI with no Node.js
+installation on the target machine:
+
+```powershell
+npm install
+npm run build:standalone
+```
+
+Output:
+
+```
+release/
+  StorefrontConsole.exe   server + embedded UI + SQLite (~97 MB)
+  .env.example            copy to .env and fill in eBay keys
+  README.txt              plain-language instructions for the end user
+```
+
+The script bundles the server, embeds the Vite build as executable assets, and
+copies the current Node runtime into the executable. Run it on the oldest
+Windows version you need to support, since the executable includes that Node
+build.
+
+### What the user does
+
+1. Put the `release` folder somewhere writable (Desktop or Documents; avoid
+   `C:\Program Files` unless they can write there).
+2. Copy `.env.example` to `.env` and fill in the eBay keys. The packaged app
+   reads `.env` from the **same folder as the executable**, not the current
+   working directory.
+3. Double-click `StorefrontConsole.exe`. The console window stays open and
+   prints the UI URL; the default browser opens automatically.
+
+Closing the console window stops the local server. A second launch while the
+first is running detects the busy port, opens the existing app, and says so in
+the console.
+
+If startup fails, the console window **stays open** with the error, and the
+details are appended to `storefront-console.log` next to the executable. A port
+held by another program (for example a running `npm run dev`) is reported with
+the port number and the `.env` setting to change.
+
+The browser always opens the local server address (`http://127.0.0.1:<PORT>`).
+`APP_URL` is ignored by packaged builds, so a leftover Vite URL such as
+`http://localhost:5173` cannot send the browser to a dead page.
+
+### Data location
+
+`data\app.db` and `data\.secret` are created **next to the executable**. Back up
+the whole `data` folder; copy `.secret` with the database or stored OAuth tokens
+cannot be decrypted. Set `DATA_DIR` in `.env` to move the database elsewhere
+(relative paths resolve against the executable folder). Startup errors are
+written to `storefront-console.log` in the same folder.
+
+### Packaged-build notes
+
+- OAuth still needs an HTTPS callback. A local executable cannot receive eBay's
+  redirect directly. Open **Accounts → Sign-in tunnel → Start tunnel**: the app
+  launches an embedded Cloudflare Quick Tunnel and shows the exact
+  `/api/auth/callback` URL to paste into the RuName. Stop the tunnel once the
+  accounts are connected. `PUBLIC_BASE_URL` is only needed when you use a
+  permanent custom domain instead of the built-in tunnel. `APP_URL` defaults to
+  the local server in a packaged build, so the callback returns to the UI.
+- Windows SmartScreen will warn because the executable is not code-signed.
+  Choose **More info → Run anyway**, or sign the executable for distribution.
+- Set `OPEN_BROWSER=0` in `.env` to stop the automatic browser launch.
+- `npm run build:standalone` currently packages the runtime it is run on. The
+  script handles Windows, macOS (`NODE_SEA` segment) and Linux, but the release
+  folder layout and README text are Windows-oriented.
 
 ---
 
@@ -96,26 +178,44 @@ In **User Tokens → Get a Token from eBay via Your Application**, add an eBay r
 
 ```ini
 EBAY_RUNAME=Your-RuName
-PUBLIC_BASE_URL=https://<your-public-host>
 ```
 
-These three values must describe the same host:
+The easiest way to get the HTTPS host is the **Sign-in tunnel** on the Accounts
+page. Start it, copy the **RuName Auth Accepted URL** it shows, paste that into
+the portal, then connect the account. The tunnel address changes every time it
+starts, so update the portal whenever you restart it. Stop the tunnel once your
+accounts are connected.
+
+These values must describe the same host:
 
 | Where | Value |
 | --- | --- |
-| RuName **Auth Accepted URL** | `${PUBLIC_BASE_URL}/api/auth/callback` |
-| `.env` `PUBLIC_BASE_URL` | the tunnel/app host, no trailing slash |
-| Running tunnel | forwards to `http://localhost:5174` |
+| RuName **Auth Accepted URL** | the tunnel's `/api/auth/callback` URL shown in the app |
+| Built-in tunnel | forwards to `http://127.0.0.1:<PORT>` |
+| `.env` `PUBLIC_BASE_URL` | only for a permanent custom domain; otherwise leave as local |
 
-Quick tunnels get a new hostname every time they start, so update both the portal
-URL and `.env`, then restart the server. A mismatch sends eBay to a URL this app
-never sees, which looks like "sign-in worked but no account appeared".
+A mismatch sends eBay to a URL this app never sees, which looks like
+"sign-in worked but no account appeared".
 
-#### Getting an HTTPS URL on your machine
+#### Using the built-in tunnel
 
-Pick one:
+The Accounts page has a **Sign-in tunnel** panel:
 
-- **Cloudflare Tunnel** (no account needed for quick tunnels):
+1. Click **Start tunnel**. The app unpacks its embedded `cloudflared` helper and
+   starts a Cloudflare Quick Tunnel.
+2. Copy **RuName Auth Accepted URL** into the RuName in the developer portal.
+3. Click **Connect account** and finish signing in.
+4. Click **Stop tunnel** when you are done adding accounts.
+
+While the tunnel is running, it only serves the eBay OAuth callback; the UI and
+API remain reachable only from this computer.
+
+For development, run `npm run tunnel:setup` once to download the helper into
+`vendor/`. `npm run build:standalone` embeds it automatically.
+
+#### Manual alternatives
+
+- **Cloudflare Tunnel** from a terminal:
   ```powershell
   cloudflared tunnel --url http://localhost:5174
   ```
@@ -294,10 +394,11 @@ If you move the database to another machine, copy `data/.secret` too (or set the
 src/
   shared/types.ts            DTOs shared by server and client
   server/
-    index.ts                 Express bootstrap, static hosting
+    index.ts                 Express bootstrap, browser launch
+    static.ts                UI hosting from dist/ or embedded SEA assets
     routes.ts                HTTP API
     db.ts                    SQLite schema + helpers
-    env.ts                   environment configuration
+    env.ts                   environment configuration + packaged .env loading
     crypto.ts                AES-256-GCM token encryption
     model.ts                 row types and DTO mappers
     ebay/
@@ -319,7 +420,9 @@ src/
     App.tsx                  shell and navigation
     pages/                   accounts, listings, drawer, transfers
     styles.css               dark UI
-scripts/selftest.ts          offline parser/builder assertions
+scripts/
+  selftest.ts                offline parser/builder assertions
+  build-standalone.mjs       single-executable build (esbuild + Node SEA + postject)
 ```
 
 ---
@@ -343,6 +446,11 @@ scripts/selftest.ts          offline parser/builder assertions
 | Image error | Switch image mode to “Re-upload via Media API”. |
 | Sandbox `25002` | eBay sandbox instability; retry or use Verify. |
 | Account shows “reconnect” | Refresh token expired (~18 months) or was revoked. Connect again. |
+| Packaged app says keys are not configured | The `.env` must be in the same folder as `StorefrontConsole.exe`, not the folder the shortcut was launched from. |
+| Packaged app window closes immediately | Startup errors now keep the window open. If it still closes, check `storefront-console.log` beside the executable. |
+| “Port 5174 is already in use” | Another copy or the dev server is running. Close it, or set `PORT` in `.env`. If the existing process is a working copy, the app opens it instead. |
+| Packaged app opens the wrong/old UI | Another copy is already running on that port; the new launch reuses it. Close the old console window or set `PORT` in `.env`. |
+| Windows SmartScreen blocks the executable | It is unsigned. Use **More info → Run anyway**, or code-sign it for distribution. |
 
 ---
 
