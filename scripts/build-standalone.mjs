@@ -17,6 +17,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { rcedit } from "rcedit";
 import { ensureCloudflared } from "./fetch-cloudflared.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -30,7 +31,11 @@ const seaConfigPath = path.join(buildDir, "sea-config.json");
 const isWindows = process.platform === "win32";
 const exeName = isWindows ? "StorefrontConsole.exe" : "StorefrontConsole";
 const exePath = path.join(releaseDir, exeName);
+const iconPath = path.join(root, "assets", "StorefrontConsole.ico");
 const postjectCli = path.join(root, "node_modules", "postject", "dist", "cli.js");
+const packageVersion = JSON.parse(
+  fs.readFileSync(path.join(root, "package.json"), "utf8"),
+).version;
 
 function run(command, args, options = {}) {
   execFileSync(command, args, { cwd: root, stdio: "inherit", ...options });
@@ -148,6 +153,32 @@ run(process.execPath, ["--experimental-sea-config", seaConfigPath]);
 
 console.log("[standalone] copying node runtime...");
 fs.copyFileSync(process.execPath, exePath);
+
+if (isWindows) {
+  if (!fs.existsSync(iconPath)) {
+    throw new Error("assets/StorefrontConsole.ico is missing; run `npm run icons` first");
+  }
+
+  // Set the icon and version before postject appends the SEA blob. Doing it
+  // afterwards risks rewriting the PE overlay that holds the application.
+  console.log("[standalone] applying the application icon...");
+  const winVersion = packageVersion.split(".").length >= 4
+    ? packageVersion
+    : `${packageVersion}.0`;
+
+  await rcedit(exePath, {
+    icon: iconPath,
+    "file-version": winVersion,
+    "product-version": winVersion,
+    "version-string": {
+      CompanyName: "Storefront Console",
+      FileDescription: "Storefront Console",
+      InternalName: "StorefrontConsole",
+      OriginalFilename: "StorefrontConsole.exe",
+      ProductName: "Storefront Console",
+    },
+  });
+}
 
 console.log("[standalone] injecting application blob...");
 const postjectArgs = [

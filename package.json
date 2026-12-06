@@ -13,6 +13,7 @@
     "dev:web": "vite",
     "build": "vite build",
     "build:standalone": "node scripts/build-standalone.mjs",
+    "icons": "node scripts/make-icons.mjs",
     "tunnel:setup": "node scripts/fetch-cloudflared.mjs",
     "start": "node --env-file-if-exists=.env src/server/index.ts",
     "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.client.json --noEmit",
@@ -34,7 +35,10 @@
     "@vitejs/plugin-react": "^5.0.2",
     "concurrently": "^9.2.1",
     "esbuild": "^0.28.2",
+    "png-to-ico": "^3.0.2",
     "postject": "^1.0.0-alpha.6",
+    "rcedit": "^5.0.2",
+    "sharp": "^0.35.6",
     "typescript": "^5.9.2",
     "vite": "^7.1.3"
   },

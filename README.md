@@ -92,15 +92,20 @@ Output:
 
 ```
 release/
-  StorefrontConsole.exe   server + embedded UI + SQLite (~97 MB)
+  StorefrontConsole.exe   server + embedded UI + SQLite + tunnel (~151 MB)
   .env.example            copy to .env and fill in eBay keys
   README.txt              plain-language instructions for the end user
 ```
 
-The script bundles the server, embeds the Vite build as executable assets, and
-copies the current Node runtime into the executable. Run it on the oldest
-Windows version you need to support, since the executable includes that Node
-build.
+The script bundles the server, embeds the Vite build as executable assets, copies
+the current Node runtime into the executable, and applies the app icon/version
+metadata. Run it on the oldest Windows version you need to support, since the
+executable includes that Node build.
+
+The executable, browser tab and in-app brand all use `assets/icon-source.png`.
+After changing the artwork run `npm run icons` to regenerate the favicons and
+`assets/StorefrontConsole.ico` (the generated files are checked in, so the normal
+build does not need the image tooling).
 
 ### What the user does
 

@@ -96,7 +96,9 @@ export default function App() {
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand">
-          <div className="brand-mark">SC</div>
+          <div className="brand-mark">
+            <img src="/icon-192.png" alt="" />
+          </div>
           <div>
             <div className="brand-name">Storefront</div>
             <div className="brand-sub">Console</div>
