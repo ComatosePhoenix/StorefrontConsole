@@ -3,7 +3,10 @@ import type {
   Account,
   BulkTransferResult,
   ListingDetail,
+  ListingSortKey,
+  ListingStatus,
   ListingSummary,
+  SortDirection,
 } from "../../shared/types.ts";
 import { api } from "../api.ts";
 import { Badge, EmptyState, formatMoney } from "../components/ui.tsx";
@@ -16,17 +19,26 @@ interface Props {
   notify: (banner: { kind: "info" | "success" | "error" | "warn"; text: string }) => void;
 }
 
+const PAGE_SIZE_OPTIONS = [25, 50, 100, 200];
+const BULK_MOVE_LIMIT = 50;
+
 export default function ListingsPage({ accounts, onAccountsChanged, notify }: Props) {
   const [listings, setListings] = useState<ListingSummary[]>([]);
+  const [total, setTotal] = useState(0);
+  const [pageCount, setPageCount] = useState(0);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
+  const [sortKey, setSortKey] = useState<ListingSortKey>("updated");
+  const [sortDir, setSortDir] = useState<SortDirection>("desc");
   const [accountFilter, setAccountFilter] = useState("");
-  const [statusFilter, setStatusFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState<ListingStatus | "">("");
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const [selected, setSelected] = useState<ListingDetail | null>(null);
+  const [selected, setSelected] = useState<Map<string, ListingSummary>>(new Map());
+  const [selectedDetail, setSelectedDetail] = useState<ListingDetail | null>(null);
   const [opening, setOpening] = useState(false);
   const [composing, setComposing] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkTargetId, setBulkTargetId] = useState("");
   const [bulkEndSource, setBulkEndSource] = useState(true);
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -53,14 +65,15 @@ export default function ListingsPage({ accounts, onAccountsChanged, notify }: Pr
     [listings],
   );
 
-  const selectedListings = useMemo(
-    () => listings.filter((listing) => selectedIds.has(listing.id)),
-    [listings, selectedIds],
-  );
+  const selectedListings = useMemo(() => [...selected.values()], [selected]);
 
   const allSelectableSelected =
     selectableListings.length > 0 &&
-    selectableListings.every((listing) => selectedIds.has(listing.id));
+    selectableListings.every((listing) => selected.has(listing.id));
+
+  const someSelectableSelected = selectableListings.some((listing) =>
+    selected.has(listing.id),
+  );
 
   const selectedSourceIds = useMemo(
     () => new Set(selectedListings.map((listing) => listing.accountId)),
@@ -90,23 +103,30 @@ export default function ListingsPage({ accounts, onAccountsChanged, notify }: Pr
     targetOptions[0]?.id ??
     "";
   const targetAccount = targetOptions.find((account) => account.id === resolvedTargetId);
+  const overBulkLimit = selectedListings.length > BULK_MOVE_LIMIT;
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      setListings(
-        await api.listings(
-          accountFilter || undefined,
-          query || undefined,
-          statusFilter || undefined,
-        ),
-      );
+      const result = await api.listings({
+        accountId: accountFilter || undefined,
+        query: query || undefined,
+        status: statusFilter || undefined,
+        sort: sortKey,
+        direction: sortDir,
+        page,
+        pageSize,
+      });
+      setListings(result.items);
+      setTotal(result.total);
+      setPageCount(result.pageCount);
+      if (result.page !== page) setPage(result.page);
     } catch (err) {
       notify({ kind: "error", text: (err as Error).message });
     } finally {
       setLoading(false);
     }
-  }, [accountFilter, statusFilter, query, notify]);
+  }, [accountFilter, statusFilter, query, sortKey, sortDir, page, pageSize, notify]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -115,46 +135,90 @@ export default function ListingsPage({ accounts, onAccountsChanged, notify }: Pr
     return () => clearTimeout(timer);
   }, [load]);
 
+  // A new filter, search or sort starts at the first page.
+  useEffect(() => {
+    setPage(1);
+  }, [accountFilter, statusFilter, query, sortKey, sortDir, pageSize]);
+
   // A new filter or search can hide previously selected rows, so start clean.
   useEffect(() => {
-    setSelectedIds(new Set());
+    setSelected(new Map());
     setBulkResult(null);
   }, [accountFilter, statusFilter, query]);
 
   // Drop selections that became ended or disappeared after a reload.
   useEffect(() => {
-    const eligible = new Set(
-      listings
-        .filter(
-          (listing) => listing.status === "active" && Boolean(listing.ebayItemId),
-        )
-        .map((listing) => listing.id),
-    );
-    setSelectedIds((prev) => {
-      const next = new Set([...prev].filter((id) => eligible.has(id)));
-      return next.size === prev.size ? prev : next;
+    setSelected((prev) => {
+      let changed = false;
+      const next = new Map(prev);
+      for (const listing of listings) {
+        if (
+          next.has(listing.id) &&
+          (listing.status !== "active" || !listing.ebayItemId)
+        ) {
+          next.delete(listing.id);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
     });
   }, [listings]);
 
-  function toggleSelected(id: string) {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+  function toggleSelected(listing: ListingSummary) {
+    setSelected((prev) => {
+      const next = new Map(prev);
+      if (next.has(listing.id)) next.delete(listing.id);
+      else next.set(listing.id, listing);
       return next;
     });
   }
 
   function toggleAllSelectable() {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
+    setSelected((prev) => {
+      const next = new Map(prev);
       if (allSelectableSelected) {
         for (const listing of selectableListings) next.delete(listing.id);
       } else {
-        for (const listing of selectableListings) next.add(listing.id);
+        for (const listing of selectableListings) next.set(listing.id, listing);
       }
       return next;
     });
+  }
+
+  function sortBy(key: ListingSortKey, defaultDirection: SortDirection) {
+    if (sortKey === key) {
+      setSortDir((current) => (current === "asc" ? "desc" : "asc"));
+    } else {
+      setSortKey(key);
+      setSortDir(defaultDirection);
+    }
+  }
+
+  function renderSortHeader(
+    label: string,
+    key: ListingSortKey,
+    defaultDirection: SortDirection,
+    className?: string,
+  ) {
+    const active = sortKey === key;
+    return (
+      <th
+        className={className}
+        aria-sort={active ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
+      >
+        <button
+          type="button"
+          className={`th-sort${active ? " active" : ""}`}
+          onClick={() => sortBy(key, defaultDirection)}
+          title={`Sort by ${label.toLowerCase()}`}
+        >
+          <span>{label}</span>
+          <span className="sort-indicator" aria-hidden="true">
+            {active ? (sortDir === "asc" ? "▲" : "▼") : "↕"}
+          </span>
+        </button>
+      </th>
+    );
   }
 
   async function moveSelected() {
@@ -166,6 +230,13 @@ export default function ListingsPage({ accounts, onAccountsChanged, notify }: Pr
       return;
     }
     if (selectedListings.length === 0) return;
+    if (overBulkLimit) {
+      notify({
+        kind: "warn",
+        text: `Move at most ${BULK_MOVE_LIMIT} listings at a time. Clear some selections and try again.`,
+      });
+      return;
+    }
 
     const count = selectedListings.length;
     const targetName =
@@ -199,7 +270,7 @@ export default function ListingsPage({ accounts, onAccountsChanged, notify }: Pr
         }.`,
       });
       await load();
-      setSelectedIds(new Set());
+      setSelected(new Map());
       await onAccountsChanged();
     } catch (err) {
       notify({ kind: "error", text: (err as Error).message });
@@ -222,15 +293,23 @@ export default function ListingsPage({ accounts, onAccountsChanged, notify }: Pr
       let stored = 0;
       let fetched = 0;
       let failed = 0;
+      let truncated = false;
       for (const account of targets) {
         const result = await api.syncAccount(account.id);
         stored += result.stored;
         fetched += result.fetched;
         failed += result.failed.length;
+        truncated ||= Boolean(result.truncated);
       }
       notify({
-        kind: failed ? "warn" : "success",
-        text: `Downloaded ${stored} of ${fetched} listings${failed ? ` · ${failed} failed` : ""}.`,
+        kind: failed || truncated ? "warn" : "success",
+        text:
+          `Downloaded ${stored} of ${fetched} listings` +
+          (failed ? ` · ${failed} failed` : "") +
+          (truncated
+            ? " · eBay returns at most 25,000 active listings per account; only those were downloaded."
+            : "") +
+          ".",
       });
       await onAccountsChanged();
       await load();
@@ -244,13 +323,17 @@ export default function ListingsPage({ accounts, onAccountsChanged, notify }: Pr
   async function open(id: string) {
     setOpening(true);
     try {
-      setSelected(await api.listing(id));
+      setSelectedDetail(await api.listing(id));
     } catch (err) {
       notify({ kind: "error", text: (err as Error).message });
     } finally {
       setOpening(false);
     }
   }
+
+  const firstRow = total === 0 ? 0 : (page - 1) * pageSize + 1;
+  const lastRow = Math.min(page * pageSize, total);
+  const moveDisabled = bulkBusy || !targetAccount || overBulkLimit;
 
   return (
     <div className="stack">
@@ -271,7 +354,9 @@ export default function ListingsPage({ accounts, onAccountsChanged, notify }: Pr
           <span>Status</span>
           <select
             value={statusFilter}
-            onChange={(event) => setStatusFilter(event.target.value)}
+            onChange={(event) =>
+              setStatusFilter(event.target.value as ListingStatus | "")
+            }
           >
             <option value="">All statuses</option>
             <option value="active">Active</option>
@@ -312,7 +397,11 @@ export default function ListingsPage({ accounts, onAccountsChanged, notify }: Pr
             {selectedListings.length} selected
           </span>
 
-          {selectedEnvironments.size > 1 ? (
+          {overBulkLimit ? (
+            <span className="text-warn small">
+              Move at most {BULK_MOVE_LIMIT} listings at a time.
+            </span>
+          ) : selectedEnvironments.size > 1 ? (
             <span className="text-warn small">
               Select listings from one eBay environment at a time.
             </span>
@@ -345,26 +434,28 @@ export default function ListingsPage({ accounts, onAccountsChanged, notify }: Pr
                 />
                 End originals on eBay
               </label>
-
-              <button
-                type="button"
-                className="btn primary"
-                onClick={() => void moveSelected()}
-                disabled={bulkBusy || !targetAccount}
-              >
-                {bulkBusy
-                  ? "Moving…"
-                  : `Move ${selectedListings.length} listing${
-                      selectedListings.length === 1 ? "" : "s"
-                    }`}
-              </button>
             </>
           )}
+
+          {selectedListings.length > 0 && targetAccount && !overBulkLimit ? (
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => void moveSelected()}
+              disabled={moveDisabled}
+            >
+              {bulkBusy
+                ? "Moving…"
+                : `Move ${selectedListings.length} listing${
+                    selectedListings.length === 1 ? "" : "s"
+                  }`}
+            </button>
+          ) : null}
 
           <button
             type="button"
             className="btn ghost sm"
-            onClick={() => setSelectedIds(new Set())}
+            onClick={() => setSelected(new Map())}
             disabled={bulkBusy}
           >
             Clear
@@ -438,7 +529,9 @@ export default function ListingsPage({ accounts, onAccountsChanged, notify }: Pr
               ? "No drafts yet"
               : statusFilter
                 ? "No listings match"
-                : "No listings stored"
+                : query
+                  ? "No listings match"
+                  : "No listings stored"
           }
         >
           {statusFilter === "draft" ? (
@@ -453,87 +546,145 @@ export default function ListingsPage({ accounts, onAccountsChanged, notify }: Pr
           )}
         </EmptyState>
       ) : (
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th className="sel-col">
-                  <input
-                    type="checkbox"
-                    className="row-check"
-                    checked={allSelectableSelected}
-                    disabled={selectableListings.length === 0}
-                    onChange={toggleAllSelectable}
-                    aria-label="Select all active listings"
-                    ref={(node) => {
-                      if (node) {
-                        node.indeterminate =
-                          selectedListings.length > 0 && !allSelectableSelected;
-                      }
-                    }}
-                  />
-                </th>
-                <th className="thumb-col" />
-                <th>Listing</th>
-                <th>Account</th>
-                <th>SKU</th>
-                <th className="num">Price</th>
-                <th className="num">Qty</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {listings.map((listing) => (
-                <tr
-                  key={listing.id}
-                  className="clickable"
-                  onClick={() => void open(listing.id)}
-                >
-                  <td className="sel-col">
+        <>
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th className="sel-col">
                     <input
                       type="checkbox"
                       className="row-check"
-                      checked={selectedIds.has(listing.id)}
-                      disabled={listing.status !== "active" || !listing.ebayItemId}
-                      title={
-                        listing.status !== "active"
-                          ? "Only active listings can be moved"
-                          : !listing.ebayItemId
-                            ? "This listing has no eBay item id"
-                            : "Select for a bulk move"
-                      }
-                      aria-label={`Select ${listing.title || listing.id}`}
-                      onClick={(event) => event.stopPropagation()}
-                      onChange={() => toggleSelected(listing.id)}
+                      checked={allSelectableSelected}
+                      disabled={selectableListings.length === 0}
+                      onChange={toggleAllSelectable}
+                      aria-label="Select all active listings on this page"
+                      ref={(node) => {
+                        if (node) {
+                          node.indeterminate =
+                            someSelectableSelected && !allSelectableSelected;
+                        }
+                      }}
                     />
-                  </td>
-                  <td className="thumb-col">
-                    {listing.pictureUrl ? (
-                      <img className="thumb" src={listing.pictureUrl} alt="" loading="lazy" />
-                    ) : (
-                      <div className="thumb thumb-empty">—</div>
-                    )}
-                  </td>
-                  <td>
-                    <div className="listing-title">{listing.title || "(untitled)"}</div>
-                    <div className="muted small">
-                      {listing.ebayItemId ?? "local"} · {listing.categoryName ?? listing.categoryId ?? "no category"}
-                    </div>
-                  </td>
-                  <td>{accountNames.get(listing.accountId) ?? "—"}</td>
-                  <td className="mono small">{listing.sku ?? "—"}</td>
-                  <td className="num">{formatMoney(listing.price, listing.currency)}</td>
-                  <td className="num">{listing.quantity}</td>
-                  <td>
-                    <Badge tone={listing.status === "active" ? "good" : listing.status === "ended" ? "neutral" : "warn"}>
-                      {listing.status}
-                    </Badge>
-                  </td>
+                  </th>
+                  <th className="thumb-col" />
+                  {renderSortHeader("Listing", "title", "asc")}
+                  {renderSortHeader("Account", "account", "asc")}
+                  {renderSortHeader("SKU", "sku", "asc")}
+                  {renderSortHeader("Price", "price", "asc", "num")}
+                  {renderSortHeader("Qty", "quantity", "desc", "num")}
+                  {renderSortHeader("Status", "status", "asc")}
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {listings.map((listing) => (
+                  <tr
+                    key={listing.id}
+                    className="clickable"
+                    onClick={() => void open(listing.id)}
+                  >
+                    <td className="sel-col">
+                      <input
+                        type="checkbox"
+                        className="row-check"
+                        checked={selected.has(listing.id)}
+                        disabled={listing.status !== "active" || !listing.ebayItemId}
+                        title={
+                          listing.status !== "active"
+                            ? "Only active listings can be moved"
+                            : !listing.ebayItemId
+                              ? "This listing has no eBay item id"
+                              : "Select for a bulk move"
+                        }
+                        aria-label={`Select ${listing.title || listing.id}`}
+                        onClick={(event) => event.stopPropagation()}
+                        onChange={() => toggleSelected(listing)}
+                      />
+                    </td>
+                    <td className="thumb-col">
+                      {listing.pictureUrl ? (
+                        <img className="thumb" src={listing.pictureUrl} alt="" loading="lazy" />
+                      ) : (
+                        <div className="thumb thumb-empty">—</div>
+                      )}
+                    </td>
+                    <td>
+                      <div className="listing-title">{listing.title || "(untitled)"}</div>
+                      <div className="muted small">
+                        {listing.ebayItemId ?? "local"} · {listing.categoryName ?? listing.categoryId ?? "no category"}
+                      </div>
+                    </td>
+                    <td>{accountNames.get(listing.accountId) ?? "—"}</td>
+                    <td className="mono small">{listing.sku ?? "—"}</td>
+                    <td className="num">{formatMoney(listing.price, listing.currency)}</td>
+                    <td className="num">{listing.quantity}</td>
+                    <td>
+                      <Badge tone={listing.status === "active" ? "good" : listing.status === "ended" ? "neutral" : "warn"}>
+                        {listing.status}
+                      </Badge>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <section className="pager">
+            <span className="muted small">
+              {firstRow.toLocaleString()}–{lastRow.toLocaleString()} of{" "}
+              {total.toLocaleString()}
+            </span>
+            <span className="spacer" />
+            <label className="field inline">
+              <span>Rows</span>
+              <select
+                value={pageSize}
+                onChange={(event) => setPageSize(Number(event.target.value))}
+              >
+                {PAGE_SIZE_OPTIONS.map((size) => (
+                  <option key={size} value={size}>
+                    {size}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              className="btn sm ghost"
+              onClick={() => setPage(1)}
+              disabled={page <= 1}
+            >
+              First
+            </button>
+            <button
+              type="button"
+              className="btn sm ghost"
+              onClick={() => setPage((current) => Math.max(1, current - 1))}
+              disabled={page <= 1}
+            >
+              Prev
+            </button>
+            <span className="pager-page">
+              Page {page.toLocaleString()} of {Math.max(1, pageCount).toLocaleString()}
+            </span>
+            <button
+              type="button"
+              className="btn sm ghost"
+              onClick={() => setPage((current) => Math.min(pageCount, current + 1))}
+              disabled={page >= pageCount}
+            >
+              Next
+            </button>
+            <button
+              type="button"
+              className="btn sm ghost"
+              onClick={() => setPage(pageCount)}
+              disabled={page >= pageCount}
+            >
+              Last
+            </button>
+          </section>
+        </>
       )}
 
       {opening ? <div className="overlay-loading">Opening listing…</div> : null}
@@ -545,13 +696,13 @@ export default function ListingsPage({ accounts, onAccountsChanged, notify }: Pr
         </div>
       ) : null}
 
-      {selected ? (
+      {selectedDetail ? (
         <ListingDetailDrawer
-          key={selected.id}
-          detail={selected}
+          key={selectedDetail.id}
+          detail={selectedDetail}
           accounts={accounts}
-          onClose={() => setSelected(null)}
-          onDraftCreated={(draft) => setSelected(draft)}
+          onClose={() => setSelectedDetail(null)}
+          onDraftCreated={(draft) => setSelectedDetail(draft)}
           onChanged={async () => {
             await load();
             await onAccountsChanged();
@@ -566,7 +717,7 @@ export default function ListingsPage({ accounts, onAccountsChanged, notify }: Pr
           onClose={() => setComposing(false)}
           onCreated={(draft) => {
             void load();
-            setSelected(draft);
+            setSelectedDetail(draft);
           }}
           notify={notify}
         />

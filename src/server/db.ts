@@ -80,6 +80,10 @@ db.exec(`
   CREATE UNIQUE INDEX IF NOT EXISTS idx_listings_item
     ON listings(account_id, ebay_item_id);
   CREATE INDEX IF NOT EXISTS idx_listings_account ON listings(account_id);
+  CREATE INDEX IF NOT EXISTS idx_listings_updated ON listings(updated_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_listings_price ON listings(price);
+  CREATE INDEX IF NOT EXISTS idx_listings_account_status_price
+    ON listings(account_id, status, price);
 
   CREATE TABLE IF NOT EXISTS transfers (
     id TEXT PRIMARY KEY,

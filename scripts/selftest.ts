@@ -7,6 +7,7 @@
  */
 import assert from "node:assert/strict";
 import { buildFixedPriceXml, normalizeItem } from "../src/server/ebay/mapping.ts";
+import { parseActiveListPagination } from "../src/server/ebay/pagination.ts";
 import { parseXml, textOf } from "../src/server/ebay/xml.ts";
 import type { ListingRow } from "../src/server/model.ts";
 
@@ -180,8 +181,33 @@ assert.doesNotMatch(revise.xml, /<ListingType>/);
 assert.match(revise.xml, /<StartPrice currencyID="USD">179.99<\/StartPrice>/);
 assert.ok(parseXml(revise.xml).ReviseFixedPriceItemRequest, "revise XML must parse");
 
+// 5. GetMyeBaySelling pagination lives under ActiveList.PaginationResult. Getting
+// this wrong silently limited every sync to the first page (100 items).
+const activeResponse = `<?xml version="1.0" encoding="utf-8"?>
+<GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents">
+  <Ack>Success</Ack>
+  <ActiveList>
+    <PaginationResult>
+      <TotalNumberOfEntries>345</TotalNumberOfEntries>
+      <TotalNumberOfPages>23</TotalNumberOfPages>
+    </PaginationResult>
+  </ActiveList>
+</GetMyeBaySellingResponse>`;
+const activeList = (
+  parseXml(activeResponse).GetMyeBaySellingResponse as Record<string, unknown>
+).ActiveList as Record<string, unknown>;
+const paging = parseActiveListPagination(activeList);
+assert.equal(paging.totalPages, 23);
+assert.equal(paging.totalEntries, 345);
+assert.deepEqual(
+  parseActiveListPagination({ Pagination: { TotalPages: "7" } }),
+  { totalPages: 7, totalEntries: 0 },
+  "the older Pagination shape still needs to work",
+);
+
 console.log("selftest: all assertions passed");
 console.log(`  parsed title       ${normalized.title}`);
 console.log(`  pricing            ${normalized.currency} ${normalized.price}`);
 console.log(`  specifics          ${normalized.item_specifics.length}`);
+console.log(`  active pages       ${paging.totalPages} pages / ${paging.totalEntries} items`);
 console.log(`  request bytes      ${direct.xml.length}`);

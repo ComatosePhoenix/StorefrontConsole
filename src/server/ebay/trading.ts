@@ -1,5 +1,6 @@
 import { tradingUrl } from "./endpoints.ts";
 import { ensureAccountToken } from "./oauth.ts";
+import { parseActiveListPagination } from "./pagination.ts";
 import { asArray, parseXml, textOf } from "./xml.ts";
 import type { AccountRow } from "../model.ts";
 
@@ -112,8 +113,8 @@ export interface ActiveListingRef {
 export async function getMyeBaySellingActive(
   account: AccountRow,
   page: number,
-  entriesPerPage = 100,
-): Promise<{ items: ActiveListingRef[]; totalPages: number }> {
+  entriesPerPage = 200,
+): Promise<{ items: ActiveListingRef[]; totalPages: number; totalEntries: number }> {
   const body = `<?xml version="1.0" encoding="utf-8"?>
 <GetMyeBaySellingRequest xmlns="urn:ebay:apis:eBLBaseComponents">
   <ErrorLanguage>en_US</ErrorLanguage>
@@ -143,10 +144,9 @@ export async function getMyeBaySellingActive(
     };
   });
 
-  const pagination = active?.Pagination as Record<string, unknown> | undefined;
-  const totalPages = Number(textOf(pagination?.TotalPages)) || 1;
+  const { totalPages, totalEntries } = parseActiveListPagination(active);
 
-  return { items, totalPages };
+  return { items, totalPages, totalEntries };
 }
 
 export interface TradingExchange extends TradingResult {

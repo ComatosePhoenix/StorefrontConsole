@@ -17,7 +17,7 @@ import {
 } from "./services/authLog.ts";
 import {
   getListingDetail,
-  listListings,
+  listListingsPage,
   syncAccount,
 } from "./services/listings.ts";
 import {
@@ -31,7 +31,7 @@ import {
   deactivateListing,
   removeListing,
 } from "./services/lifecycle.ts";
-import { getTransfer, listTransfers, runTransfer, bulkTransfer } from "./services/transfer.ts";
+import { getTransfer, listTransfersPage, runTransfer, bulkTransfer } from "./services/transfer.ts";
 import { reviseListing } from "./services/revise.ts";
 import {
   currentPublicBaseUrl,
@@ -236,7 +236,34 @@ api.get("/listings", (req, res) => {
     rawStatus === "active" || rawStatus === "ended" || rawStatus === "draft"
       ? rawStatus
       : undefined;
-  res.json(listListings(accountId, q, status));
+  const rawSort = req.query.sort;
+  const sort =
+    rawSort === "price" ||
+    rawSort === "title" ||
+    rawSort === "sku" ||
+    rawSort === "quantity" ||
+    rawSort === "status" ||
+    rawSort === "account" ||
+    rawSort === "updated"
+      ? rawSort
+      : undefined;
+  const rawDirection = req.query.direction;
+  const direction =
+    rawDirection === "asc" || rawDirection === "desc" ? rawDirection : undefined;
+  const page = Number.parseInt(String(req.query.page ?? ""), 10);
+  const pageSize = Number.parseInt(String(req.query.pageSize ?? ""), 10);
+
+  res.json(
+    listListingsPage({
+      accountId,
+      query: q,
+      status,
+      sort,
+      direction,
+      page: Number.isFinite(page) ? page : undefined,
+      pageSize: Number.isFinite(pageSize) ? pageSize : undefined,
+    }),
+  );
 });
 
 api.get("/listings/:id", (req, res) => {
@@ -359,8 +386,23 @@ api.post(
   }),
 );
 
-api.get("/transfers", (_req, res) => {
-  res.json(listTransfers());
+api.get("/transfers", (req, res) => {
+  const page = Number.parseInt(String(req.query.page ?? ""), 10);
+  const pageSize = Number.parseInt(String(req.query.pageSize ?? ""), 10);
+  const rawSort = req.query.sort;
+  const sort = rawSort === "status" ? "status" : rawSort === "when" ? "when" : undefined;
+  const rawDirection = req.query.direction;
+  const direction =
+    rawDirection === "asc" || rawDirection === "desc" ? rawDirection : undefined;
+
+  res.json(
+    listTransfersPage({
+      page: Number.isFinite(page) ? page : undefined,
+      pageSize: Number.isFinite(pageSize) ? pageSize : undefined,
+      sort,
+      direction,
+    }),
+  );
 });
 
 api.get("/transfers/:id", (req, res) => {

@@ -26,7 +26,7 @@ import type {
   BulkTransferRequest,
   BulkTransferResult,
   ImageMode,
-  Transfer,
+  TransferPage,
   TransferRequest,
   TransferResult,
 } from "../../shared/types.ts";
@@ -353,7 +353,41 @@ function mirrorCreatedListing(
   });
 }
 
-export function listTransfers(limit = 100): Transfer[] {
+export interface ListTransfersOptions {
+  page?: number;
+  pageSize?: number;
+  sort?: "when" | "status";
+  direction?: "asc" | "desc";
+}
+
+export function listTransfersPage(options: ListTransfersOptions = {}): TransferPage {
+  const total =
+    get<{ count: number }>("SELECT COUNT(*) AS count FROM transfers")?.count ?? 0;
+  const pageSize = Math.min(
+    200,
+    Math.max(10, Math.trunc(options.pageSize ?? 25)),
+  );
+  const pageCount = total === 0 ? 0 : Math.ceil(total / pageSize);
+  const page =
+    pageCount === 0
+      ? 1
+      : Math.min(Math.max(1, Math.trunc(options.page ?? 1)), pageCount);
+
+  const sort = options.sort === "status" ? "status" : "when";
+  const direction =
+    options.direction === "asc"
+      ? "asc"
+      : options.direction === "desc"
+        ? "desc"
+        : sort === "when"
+          ? "desc"
+          : "asc";
+  const dirSql = direction === "asc" ? "ASC" : "DESC";
+  const orderBy =
+    sort === "status"
+      ? `t.status ${dirSql}, t.created_at DESC, t.id ASC`
+      : `t.created_at ${dirSql}, t.id ASC`;
+
   const rows = all<TransferRow>(
     `SELECT t.*,
             sa.username AS source_name,
@@ -361,12 +395,19 @@ export function listTransfers(limit = 100): Transfer[] {
      FROM transfers t
      LEFT JOIN accounts sa ON sa.id = t.source_account_id
      LEFT JOIN accounts ta ON ta.id = t.target_account_id
-     ORDER BY t.created_at DESC
-     LIMIT ?`,
-    limit,
+     ORDER BY ${orderBy}
+     LIMIT ? OFFSET ?`,
+    pageSize,
+    (page - 1) * pageSize,
   ) as unknown as (TransferRow & { source_name: string | null; target_name: string | null })[];
 
-  return rows.map((row) => rowToTransfer(row, row.source_name, row.target_name));
+  return {
+    items: rows.map((row) => rowToTransfer(row, row.source_name, row.target_name)),
+    total,
+    page,
+    pageSize,
+    pageCount,
+  };
 }
 
 export function getTransfer(id: string): TransferResult | null {

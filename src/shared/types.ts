@@ -39,6 +39,27 @@ export interface ItemSpecific {
 
 export type ListingStatus = "active" | "ended" | "draft";
 
+export type SortDirection = "asc" | "desc";
+
+export type ListingSortKey =
+  | "updated"
+  | "price"
+  | "title"
+  | "sku"
+  | "quantity"
+  | "status"
+  | "account";
+
+export interface ListingQuery {
+  accountId?: string;
+  query?: string;
+  status?: ListingStatus;
+  sort?: ListingSortKey;
+  direction?: SortDirection;
+  page?: number;
+  pageSize?: number;
+}
+
 export interface ListingSummary {
   id: string;
   accountId: string;
@@ -57,6 +78,14 @@ export interface ListingSummary {
   sourceTransferId: string | null;
   lastSyncedAt: number | null;
   updatedAt: number;
+}
+
+export interface ListingPage {
+  items: ListingSummary[];
+  total: number;
+  page: number;
+  pageSize: number;
+  pageCount: number;
 }
 
 export interface ListingDetail extends ListingSummary {
@@ -91,6 +120,14 @@ export interface Transfer {
   warnings: string[];
   createdAt: number;
   finishedAt: number | null;
+}
+
+export interface TransferPage {
+  items: Transfer[];
+  total: number;
+  page: number;
+  pageSize: number;
+  pageCount: number;
 }
 
 export interface TransferOverrides {
@@ -213,6 +250,10 @@ export interface SyncResult {
   fetched: number;
   stored: number;
   failed: { itemId: string; message: string }[];
+  /** Active listings eBay reported, which can exceed what was downloaded. */
+  totalAvailable?: number;
+  /** True when eBay's 25,000-item My eBay Selling cap was reached. */
+  truncated?: boolean;
 }
 
 export interface TransferResult {

@@ -12,8 +12,10 @@ import { textOf } from "../ebay/xml.ts";
 import { httpError } from "../http.ts";
 import type {
   ListingDetail,
+  ListingPage,
+  ListingSortKey,
   ListingStatus,
-  ListingSummary,
+  SortDirection,
   SyncResult,
 } from "../../shared/types.ts";
 
@@ -62,26 +64,54 @@ export function upsertListing(values: Record<string, unknown>): void {
   );
 }
 
-export async function syncAccount(accountId: string, maxPages = 25): Promise<SyncResult> {
+const ENTRIES_PER_PAGE = 200;
+/** GetMyeBaySelling silently caps at 25,000 active items. */
+const EBAY_ACTIVE_LIMIT = 25_000;
+const MAX_SYNC_PAGES = Math.ceil(EBAY_ACTIVE_LIMIT / 25) + 1;
+const SYNC_CONCURRENCY = 5;
+
+export async function syncAccount(accountId: string): Promise<SyncResult> {
   const account: AccountRow = getAccountRow(accountId);
   const refs = new Map<string, ActiveListingRef>();
 
   let page = 1;
-  let totalPages = 1;
-  do {
-    const result = await getMyeBaySellingActive(account, page, 100);
-    totalPages = result.totalPages;
+  let totalAvailable = 0;
+  let truncated = false;
+
+  for (;;) {
+    const result = await getMyeBaySellingActive(account, page, ENTRIES_PER_PAGE);
+    totalAvailable = Math.max(totalAvailable, result.totalEntries);
+
+    const before = refs.size;
     for (const ref of result.items) {
       if (ref.itemId) refs.set(ref.itemId, ref);
     }
+
+    // Stop when eBay runs out of items, repeats a page (some accounts ignore
+    // PageNumber past the cap), or the 25,000-item My eBay Selling limit is hit.
+    // Do not infer the last page from a short response: eBay may cap
+    // EntriesPerPage below the value we asked for.
+    if (result.items.length === 0) break;
+    if (refs.size === before) break;
+    if (refs.size >= EBAY_ACTIVE_LIMIT) {
+      truncated = true;
+      break;
+    }
+    if (page >= MAX_SYNC_PAGES) {
+      truncated = true;
+      break;
+    }
     page += 1;
-  } while (page <= totalPages && page <= maxPages);
+  }
+
+  totalAvailable = Math.max(totalAvailable, refs.size);
+  if (totalAvailable > refs.size) truncated = true;
 
   const failed: SyncResult["failed"] = [];
   let stored = 0;
 
   const uniqueRefs = [...refs.values()];
-  await mapLimit(uniqueRefs, 3, async (ref) => {
+  await mapLimit(uniqueRefs, SYNC_CONCURRENCY, async (ref) => {
     try {
       const { item, xml } = await getItem(account, ref.itemId);
       const normalized = normalizeItem(ref.itemId, item);
@@ -130,36 +160,104 @@ export async function syncAccount(accountId: string, maxPages = 25): Promise<Syn
 
   run("UPDATE accounts SET updated_at = ? WHERE id = ?", Date.now(), accountId);
 
-  return { accountId, fetched: uniqueRefs.length, stored, failed };
+  return {
+    accountId,
+    fetched: uniqueRefs.length,
+    stored,
+    failed,
+    totalAvailable,
+    truncated,
+  };
 }
 
-export function listListings(
-  accountId?: string,
-  query?: string,
-  status?: ListingStatus,
-): ListingSummary[] {
+const SORT_EXPRESSIONS: Record<ListingSortKey, string> = {
+  updated: "l.updated_at",
+  price: "l.price",
+  title: "l.title COLLATE NOCASE",
+  sku: "l.sku COLLATE NOCASE",
+  quantity: "l.quantity",
+  status: "l.status",
+  account: "l.account_id",
+};
+
+const NULLABLE_SORT_COLUMNS: Partial<Record<ListingSortKey, string>> = {
+  price: "l.price",
+  sku: "l.sku",
+};
+
+const DEFAULT_PAGE_SIZE = 50;
+const MIN_PAGE_SIZE = 10;
+const MAX_PAGE_SIZE = 200;
+
+export interface ListListingsOptions {
+  accountId?: string;
+  query?: string;
+  status?: ListingStatus;
+  sort?: ListingSortKey;
+  direction?: SortDirection;
+  page?: number;
+  pageSize?: number;
+}
+
+export function listListingsPage(options: ListListingsOptions = {}): ListingPage {
   const clauses: string[] = [];
   const params: unknown[] = [];
 
-  if (accountId) {
+  if (options.accountId) {
     clauses.push("l.account_id = ?");
-    params.push(accountId);
+    params.push(options.accountId);
   }
-  if (status) {
+  if (options.status) {
     clauses.push("l.status = ?");
-    params.push(status);
+    params.push(options.status);
   }
-  if (query && query.trim()) {
-    const like = `%${query.trim()}%`;
+  if (options.query && options.query.trim()) {
+    const like = `%${options.query.trim()}%`;
     clauses.push("(l.title LIKE ? OR l.sku LIKE ? OR l.ebay_item_id LIKE ?)");
     params.push(like, like, like);
   }
 
   const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-  return all<ListingRow>(
-    `SELECT l.* FROM listings l ${where} ORDER BY l.updated_at DESC LIMIT 2000`,
+  const total =
+    get<{ count: number }>(
+      `SELECT COUNT(*) AS count FROM listings l ${where}`,
+      ...params,
+    )?.count ?? 0;
+
+  const pageSize = Math.min(
+    MAX_PAGE_SIZE,
+    Math.max(MIN_PAGE_SIZE, Math.trunc(options.pageSize ?? DEFAULT_PAGE_SIZE)),
+  );
+  const pageCount = total === 0 ? 0 : Math.ceil(total / pageSize);
+  const page =
+    pageCount === 0
+      ? 1
+      : Math.min(Math.max(1, Math.trunc(options.page ?? 1)), pageCount);
+
+  const sort = options.sort && SORT_EXPRESSIONS[options.sort] ? options.sort : "updated";
+  const direction: SortDirection =
+    options.direction === "asc"
+      ? "asc"
+      : options.direction === "desc"
+        ? "desc"
+        : sort === "updated"
+          ? "desc"
+          : "asc";
+  const dirSql = direction === "asc" ? "ASC" : "DESC";
+  const nullColumn = NULLABLE_SORT_COLUMNS[sort];
+  // NULL prices and SKUs sort last in both directions so empty values do not
+  // bury the real inventory at the top of the table.
+  const nulls = nullColumn ? `${nullColumn} IS NULL ASC, ` : "";
+  const orderBy = `${nulls}${SORT_EXPRESSIONS[sort]} ${dirSql}, l.updated_at DESC, l.id ASC`;
+
+  const items = all<ListingRow>(
+    `SELECT l.* FROM listings l ${where} ORDER BY ${orderBy} LIMIT ? OFFSET ?`,
     ...params,
+    pageSize,
+    (page - 1) * pageSize,
   ).map(rowToSummary);
+
+  return { items, total, page, pageSize, pageCount };
 }
 
 export function getListingRow(id: string): ListingRow {

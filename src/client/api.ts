@@ -9,11 +9,12 @@ import type {
   DraftUpdate,
   ListingActionResult,
   ListingDetail,
-  ListingSummary,
+  ListingPage,
+  ListingQuery,
   ReviseResult,
   SyncResult,
-  Transfer,
   TransferOverrides,
+  TransferPage,
   TransferRequest,
   TransferResult,
   TunnelStatus,
@@ -82,13 +83,17 @@ export const api = {
   fetchPolicies: (id: string) =>
     request<AccountPolicies>(`/api/accounts/${id}/policies`, { method: "POST" }),
 
-  listings: (accountId?: string, q?: string, status?: string) => {
+  listings: (query: ListingQuery = {}) => {
     const params = new URLSearchParams();
-    if (accountId) params.set("accountId", accountId);
-    if (q) params.set("q", q);
-    if (status) params.set("status", status);
+    if (query.accountId) params.set("accountId", query.accountId);
+    if (query.query) params.set("q", query.query);
+    if (query.status) params.set("status", query.status);
+    if (query.sort) params.set("sort", query.sort);
+    if (query.direction) params.set("direction", query.direction);
+    if (query.page) params.set("page", String(query.page));
+    if (query.pageSize) params.set("pageSize", String(query.pageSize));
     const suffix = params.toString() ? `?${params.toString()}` : "";
-    return request<ListingSummary[]>(`/api/listings${suffix}`);
+    return request<ListingPage>(`/api/listings${suffix}`);
   },
   listing: (id: string) => request<ListingDetail>(`/api/listings/${id}`),
   createDraft: (input: DraftInput) =>
@@ -123,7 +128,20 @@ export const api = {
       { method: "DELETE" },
     ),
 
-  transfers: () => request<Transfer[]>("/api/transfers"),
+  transfers: (query: {
+    page?: number;
+    pageSize?: number;
+    sort?: "when" | "status";
+    direction?: "asc" | "desc";
+  } = {}) => {
+    const params = new URLSearchParams();
+    if (query.page) params.set("page", String(query.page));
+    if (query.pageSize) params.set("pageSize", String(query.pageSize));
+    if (query.sort) params.set("sort", query.sort);
+    if (query.direction) params.set("direction", query.direction);
+    const suffix = params.toString() ? `?${params.toString()}` : "";
+    return request<TransferPage>(`/api/transfers${suffix}`);
+  },
   verify: (body: TransferRequest) =>
     request<TransferResult>("/api/transfers/verify", {
       method: "POST",

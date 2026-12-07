@@ -5,11 +5,11 @@ It downloads active listings into a local SQLite database, lets you edit them, a
 creates copies on a **different** account — which is the only way eBay supports moving
 a listing between storefronts.
 
-> **Status: v0.5 — moves, bulk moves, lifecycle, in-place editing, and local drafts.**
-> Working: OAuth, listing download, local edit, push edits back to the same account
+> **Status: v0.5 — moves, bulk moves, lifecycle, in-place editing, local drafts.**
+> Working: OAuth, full listing download, local edit, push edits back to the same account
 > (`ReviseFixedPriceItem`), verify, create-on-target, automatic source end on transfer,
 > bulk moves, activate/deactivate/delete, local draft listings, draft publishing,
-> transfer history.
+> transfer history, paged and sortable listing/transfer tables.
 > Not built yet: scheduled sync, orders, and a category picker.
 
 ---
@@ -20,8 +20,9 @@ a listing between storefronts.
 | --- | --- |
 | Connect multiple eBay sellers | OAuth 2.0 authorization-code flow, one token set per account |
 | Keep tokens alive | Refresh tokens stored encrypted, access tokens refreshed automatically |
-| Download listings | `GetMyeBaySelling` (active list) + `GetItem` per listing |
+| Download listings | `GetMyeBaySelling` (all active-list pages, up to eBay's 25,000-item cap) + `GetItem` per listing |
 | Store everything locally | SQLite (`data/app.db`), including shipping, returns and item specifics |
+| Browse large inventories | Server-side paging (25/50/100/200 rows) and sorting by price, title, SKU, quantity, status or account |
 | Edit before copying | Title, description, price, quantity, category, SKU, dispatch time |
 | Draft listings | Create locally, edit, and duplicate before publishing |
 | Publish a draft | `AddFixedPriceItem` on the draft's own account, then store the new item id |
@@ -375,6 +376,11 @@ If the account uses business policies, the draft is published with its saved
   them, switch to “Re-upload to target via Media API”.
 - **Sandbox** item creation can be flaky. Use **Verify** first; a `25002` system error is
   usually eBay's sandbox, not your request.
+- **Large accounts take time.** Sync walks every active-list page and then fetches each
+  listing with `GetItem`, so a storefront with thousands of items can take several
+  minutes. eBay's My eBay Selling view (and therefore `GetMyeBaySelling`) is capped at
+  25,000 active listings per account; the app downloads up to that cap and warns when it
+  is reached.
 
 ---
 
@@ -410,6 +416,7 @@ src/
       endpoints.ts           sandbox/production hosts
       oauth.ts               authorize URL, code exchange, refresh
       trading.ts             Trading API client + GetItem/GetMyeBaySelling/GetUser
+      pagination.ts          GetMyeBaySelling page-count parsing
       media.ts               Commerce Media API image re-hosting
       mapping.ts             GetItem → local model; local model → AddFixedPriceItem XML
       xml.ts                 parser, escaping, ordered serialiser
